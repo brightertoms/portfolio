@@ -157,7 +157,7 @@ function startAt(r) {
   if (!wantsAudio() || S.room?.round?.i !== r.i) return;
   const a = decks[cur];
   const el = (now() - audioT0(r)) / 1000;
-  try { a.currentTime = el > 0.25 ? Math.min(el, 28) : 0; } catch { }
+  if (!S.clip) { try { a.currentTime = el > 0.25 ? Math.min(el, 28) : 0; } catch { } } // a card's clip keeps its own position
   const p = a.play();
   if (p) p.then(() => $('unlock').classList.remove('on')).catch((e) => { if (e?.name === 'NotAllowedError') $('unlock').classList.add('on'); });
 }
@@ -671,6 +671,11 @@ const isMine = (rd) => hiddenIds(rd).includes(pid);
 const inDuel = (rd) => !!rd.duel && rd.duel.includes(pid);
 const isBettor = (rd) => !!rd.duel && !rd.duel.includes(pid);
 
+// the small line under the answers: where the sound plays, or when it comes in
+function playNote(rd) {
+  if (S.room.settings?.audio === 'host' && !S.isHost) return '🔊 Le son joue sur le téléphone de l\'hôte';
+  return '';
+}
 function renderPlay(fresh) {
   const rd = S.room.round; const total = S.room.queue_len;
   const type = rd.type || 'who';
@@ -708,11 +713,11 @@ function renderPlay(fresh) {
     } else if (isBettor(rd)) {
       body.innerHTML = `<div class="duel">${av(byId(rd.duel[0]) || { name: nameOf(rd.duel[0]) })}<span>vs</span>${av(byId(rd.duel[1]) || { name: nameOf(rd.duel[1]) })}</div><div class="q">Qui va gagner le duel&nbsp;?</div><div class="grid" id="pBets">${rd.duel.map((id) => { const p = byId(id) || { id, name: nameOf(id) }; return `<button class="vote" data-bet="${id}" style="--sel:${color(p)}">${av(p)}<span>${esc(p.name)}</span></button>`; }).join('')}</div><div class="xhint">+60 si ton champion gagne</div>`;
     } else if (type === 'blind' || type === 'cover') {
-      body.innerHTML = `${duelBar}<div class="q">${type === 'cover' ? 'C\'est quel son&nbsp;?' : 'C\'est quoi ce titre&nbsp;?'}</div>${extras(false)}${choicesHTML()}`;
+      body.innerHTML = `${duelBar}<div class="q">${type === 'cover' ? 'C\'est quel son&nbsp;?' : 'C\'est quoi ce titre&nbsp;?'}</div>${type === 'cover' ? '<div class="qsub" id="pCoverNote">🎵 Le son arrive à la moitié du temps</div>' : ''}${extras(false)}${choicesHTML()}`;
     } else if (type === 'year') {
       body.innerHTML = `${duelBar}<div class="nowsong"><b>${esc(shortTitle(rd.track?.title || ''))}</b><small>${esc(rd.track?.artist || '')}</small></div><div class="q">C'est sorti quand&nbsp;?</div>${extras(false)}<div class="choices years" id="pChoices">${rd.choices.map((y, i) => `<button class="vote choice kr enter" style="--d:${[0, 50, 90, 120][i]}ms" data-c="${i}"><b class="yr">${esc(y)}</b></button>`).join('')}</div>`;
     } else if (type === 'intrus') {
-      body.innerHTML = `${cardsHTML(true)}<div class="q">Lequel est l'intrus&nbsp;?</div><div class="xhint">Touche le son qui n'est pas dans la même playlist que les autres</div>${extras(false)}<div class="qsub" style="margin-top:4px">Bonus +50 : l'intrus vient de qui&nbsp;?</div><div class="grid mini" id="pVotes"></div><button class="btn main submit" id="pSend" disabled>Valider</button>`;
+      body.innerHTML = `${cardsHTML(true)}<div class="q">Lequel est l'intrus&nbsp;?</div><div class="xhint" id="pIntrHint">Écoute les 5 sons, puis touche celui qui ne vient pas de la même playlist</div>${extras(false)}<div class="qsub" style="margin-top:4px">Bonus +50 : l'intrus vient de qui&nbsp;?</div><div class="grid mini" id="pVotes"></div><button class="btn main submit" id="pSend" disabled>Valider</button>`;
     } else {
       body.innerHTML = `${type === 'playlist' ? cardsHTML(false) : ''}<div class="q">${type === 'playlist' ? 'C\'est la playlist de qui ?' : 'C\'est le son de qui ?'}</div>${type === 'who' ? '<div class="qsub">Ça peut être plusieurs personnes</div>' : ''}${type === 'who' ? extras(true) : ''}<div class="grid" id="pVotes"></div>${type === 'who' ? '<button class="btn main submit" id="pSend" disabled>Valider</button>' : ''}`;
     }
@@ -735,14 +740,14 @@ function renderPlay(fresh) {
   if (ch) { ch.querySelectorAll('.choice').forEach((b) => b.classList.toggle('sel', mv.sel.includes(+b.dataset.c))); ch.classList.toggle('locked', mv.sent); }
   const jb = $('pJoker'); if (jb) { jb.classList.toggle('on', mv.joker); jb.disabled = mv.sent; }
   const bb = $('pBluff'); if (bb) { bb.classList.toggle('on', mv.bluff); bb.disabled = mv.sent; }
-  const xh = $('pXHint'); if (xh) { const t = mv.joker ? 'Joker armé : points x2 si tu as bon, -50 si tu te trompes' : mv.bluff ? 'Fais croire aux autres que c\'est ton son : +30 par pote piégé' : ''; if (xh.textContent !== t) xh.textContent = t; }
+  const xh = $('pXHint'); if (xh) { const t = mv.joker ? 'Joker armé : points x2 si tu as bon, -50 si tu te trompes' : mv.bluff ? 'Fais genre c\'est ton son devant les autres : +30 pour chaque pote qui vote pour toi' : ''; if (xh.textContent !== t) xh.textContent = t; }
   const send = $('pSend');
   if (send) {
     const ready = type === 'intrus' ? Number.isInteger(mv.sel[0]) : mv.sel.length > 0;
     send.disabled = mv.sent || !ready;
     send.textContent = mv.sent ? 'Réponse envoyée ✓' : type === 'who' && mv.sel.length > 1 ? `Valider (${mv.sel.length})` : 'Valider';
   }
-  $('pNote').textContent = (S.room.settings?.audio === 'host' && !S.isHost) ? '🔊 Le son joue sur le téléphone de l\'hôte' : '';
+  $('pNote').textContent = playNote(rd);
   renderVoted();
 }
 // the owner of the song also "votes" at a random moment, so the dots never give the answer away
@@ -779,7 +784,13 @@ $('pBody').addEventListener('click', (e) => {
   const bet = e.target.closest('[data-bet]');
   if (bet) { mv.sel = [bet.dataset.bet]; sendVote(rd, mv.sel.slice()); return; }
   const card = e.target.closest('.pcard');
-  if (card && rd.type === 'intrus') { if (card.classList.contains('hid')) return; mv.sel = [+card.dataset.i, mv.sel[1] || null]; buzz(8); sfx('card'); renderPlay(false); return; }
+  if (card && rd.type === 'intrus') {
+    if (card.classList.contains('hid')) return;
+    const k = +card.dataset.i;
+    // once the 5 songs have played, touching one plays it again
+    if (S.cardsShown >= (rd.cards?.length || 5) && rd.cards?.[k]?.preview) { playClip(rd.cards[k].preview); S.clip = true; }
+    mv.sel = [k, mv.sel[1] || null]; buzz(8); sfx('card'); renderPlay(false); return;
+  }
   const c = e.target.closest('.choice');
   if (c) { mv.sel = [+c.dataset.c]; sendVote(rd, mv.sel.slice()); return; }
   const b = e.target.closest('.vote'); if (!b || !b.dataset.id) return;
@@ -822,6 +833,11 @@ function renderReveal() {
   const me = byId(pid);
   if (S.revealDrawn !== rd.i) {
     S.revealDrawn = rd.i;
+    // L'intrus: the odd song plays during the results. Pochette floutée: if everyone answered before the music came in, it plays now
+    if (wantsAudio() && !rd.void) {
+      if (type === 'intrus' && rd.cards?.[rd.answer]?.preview) { clearTimeout(playTimer); playClip(rd.cards[rd.answer].preview); S.clip = true; }
+      else if (type === 'cover' && rd.track?.preview && (decks[cur].paused || decks[cur].dataset.src !== rd.track.preview)) { clearTimeout(playTimer); playClip(rd.track.preview); S.clip = true; }
+    }
     $('rScore').textContent = `${myRes?.total ?? me?.score ?? 0} pts`;
     const pl = type === 'playlist'; const it = type === 'intrus';
     $('rDisc').style.display = pl || it ? 'none' : '';
@@ -1010,6 +1026,8 @@ function tick() {
         if (rd.type === 'who' && mv.sel.length) sendVote(rd, mv.sel.slice());
         if (rd.type === 'intrus' && Number.isInteger(mv.sel[0])) sendVote(rd, [mv.sel[0], mv.sel[1] || null]);
       }
+      if (rd.type === 'intrus') { const h = $('pIntrHint'); const t = S.cardsShown >= (rd.cards?.length || 5) ? 'Touche un son pour le réécouter et le choisir' : 'Écoute les 5 sons, puis touche celui qui ne vient pas de la même playlist'; if (h && h.textContent !== t) h.textContent = t; }
+      if (rd.type === 'cover') { const cn = $('pCoverNote'); const nt = t < audioT0(rd) ? '🎵 Le son arrive à la moitié du temps' : '🎵 Écoute bien, le son est là'; if (cn && cn.textContent !== nt) cn.textContent = nt; }
       if (rd.type === 'cover') {
         // the cover sharpens slowly: very blurry at the start, sharp at the end
         const p = pre > 0 ? 0 : Math.min(1, -pre / rd.dur);
