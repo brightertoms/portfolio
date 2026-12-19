@@ -64,7 +64,7 @@ button{cursor:pointer;border:0;background:none;touch-action:manipulation;user-se
 @keyframes dots{0%{content:""}25%{content:"."}50%{content:".."}75%{content:"..."}}
 .sheet{position:fixed;inset:0;z-index:55;display:flex;align-items:flex-end;justify-content:center;pointer-events:none}
 .sheet-bg{position:absolute;inset:0;background:rgba(0,0,0,.55);opacity:0;transition:opacity .22s}
-.sheet-card{position:relative;width:100%;max-width:540px;background:rgba(32,32,38,.97);-webkit-backdrop-filter:blur(30px);backdrop-filter:blur(30px);border:1px solid var(--line);border-bottom:0;border-radius:28px 28px 0 0;padding:10px 20px max(20px,env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:10px;transform:translateY(105%);transition:transform .22s ease-in}
+.sheet-card{position:relative;width:100%;max-width:540px;max-height:92dvh;overflow-y:auto;overscroll-behavior:contain;background:rgba(32,32,38,.97);-webkit-backdrop-filter:blur(30px);backdrop-filter:blur(30px);border:1px solid var(--line);border-bottom:0;border-radius:28px 28px 0 0;padding:10px 20px max(20px,env(safe-area-inset-bottom));display:flex;flex-direction:column;gap:10px;transform:translateY(105%);transition:transform .22s ease-in}
 .sheet.on{pointer-events:auto}.sheet.on .sheet-bg{opacity:1}.sheet.on .sheet-card{transform:none;transition:transform .42s var(--out)}
 .grab{width:38px;height:5px;border-radius:9px;background:var(--glass2);margin:0 auto 8px}
 .sheet h3{font-size:22px;text-align:center}
@@ -125,6 +125,7 @@ button{cursor:pointer;border:0;background:none;touch-action:manipulation;user-se
 <!-- CREATE -->
 <style>
 .modes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.modes .mode[data-v=mix]{grid-column:1/-1}
 .mode{position:relative;text-align:left;border-radius:20px;padding:14px;display:flex;flex-direction:column;gap:4px;background:var(--glass);border:1.5px solid transparent;transition:transform .25s var(--spring),border-color .2s,background .2s}
 .mode:active{transform:scale(.97)}
 .mode .ic{width:36px;height:36px;border-radius:11px;display:grid;place-items:center;font-size:19px;margin-bottom:6px;background:var(--m)}
@@ -149,6 +150,7 @@ button{cursor:pointer;border:0;background:none;touch-action:manipulation;user-se
       <button class="mode" data-v="who" style="--m:#ff5e7e"><span class="ic">👀</span><b>Qui écoute ?</b><i>Un son joue. Il est dans la playlist de qui ?</i></button>
       <button class="mode" data-v="blind" style="--m:#4da3ff"><span class="ic">⚡</span><b>Blind test</b><i>Trouve le bon son parmi 4</i></button>
       <button class="mode" data-v="playlist" style="--m:#ffb547"><span class="ic">🕵️</span><b>Playlist mystère</b><i>Un medley de 4 sons. C'est la playlist de qui ?</i></button>
+      <button class="mode" data-v="year" style="--m:#b98cff"><span class="ic">📅</span><b>C'est sorti quand ?</b><i>Devine l'année de sortie du son</i></button>
     </div>
   </div>
   <div class="opt"><span class="lab">Manches par joueur</span><div class="seg" data-set="per"><button data-v="5">5</button><button data-v="10" class="on">10</button><button data-v="15">15</button><button data-v="20">20</button></div><p id="perHint"></p></div>
@@ -190,6 +192,8 @@ button{cursor:pointer;border:0;background:none;touch-action:manipulation;user-se
 .share:active{transform:scale(.94)}
 .modebar{display:flex;align-items:center;gap:10px;font-size:14px;color:var(--soft);flex-wrap:wrap}
 .modebar .chip{color:#000;background:var(--acc)}
+.setbtn{margin-left:auto;display:inline-flex;align-items:center;gap:6px;min-height:34px;padding:0 14px;border-radius:999px;background:var(--glass2);font-weight:700;font-size:13px;color:#fff}
+.setbtn:active{transform:scale(.95)}
 .mine{padding:16px;display:flex;flex-direction:column;gap:12px}
 .mine h3{font-size:17px}
 .row{display:flex;gap:8px}
@@ -424,6 +428,6 @@ button{cursor:pointer;border:0;background:none;touch-action:manipulation;user-se
 <div class="conf" id="conf"></div>
 
 <script src="supabase.js"></script>
-<script src="app.js?v=21"></script>
+<script src="app.js?v=22"></script>
 </body>
 </html>

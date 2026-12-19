@@ -264,8 +264,8 @@ function subscribe() {
 }
 async function enterRoom(code) {
   S.code = code; store.set('room', code);
-  Object.assign(S, { lastKey: '', mineKey: null, revealing: false, advancing: false, revealDrawn: null, endKey: '', revealingFor: null, advancingFor: null, ready: [], votes: [], myVotes: {}, online: null, hostGone: 0, hostKnown: false, clip: false, final: null, queue: null, qv: 0 });
-  $('lFoot')._h = null; $('meCard')._h = null;
+  Object.assign(S, { lastKey: '', mineKey: null, revealing: false, advancing: false, revealDrawn: null, endKey: '', revealingFor: null, advancingFor: null, ready: [], votes: [], myVotes: {}, online: null, hostGone: 0, hostKnown: false, clip: false, final: null, queue: null, qv: 0, setKey: null });
+  $('lFoot')._h = null; $('lMode')._h = null; $('meCard')._h = null;
   guard();
   await syncClock();
   await refreshRoom();
@@ -287,6 +287,10 @@ function exitRoom() {
 
 // ================= home / create / join =================
 const settings = { mode: 'mix', per: 10, time: 20, audio: 'all' };
+try { Object.assign(settings, JSON.parse(store.get('settings') || '{}')); } catch { }
+// reflect saved settings on the create screen
+document.querySelectorAll('#modes .mode').forEach((x) => x.classList.toggle('on', x.dataset.v === settings.mode));
+document.querySelectorAll('#s-create .seg').forEach((seg) => seg.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.v === String(settings[seg.dataset.set]))));
 function placePill(seg) {
   let pill = seg.querySelector('.pill');
   if (!pill) { pill = document.createElement('span'); pill.className = 'pill'; seg.prepend(pill); }
@@ -335,6 +339,7 @@ $('doCreate').onclick = async () => {
       if (!error) code = c; else if (error.code !== '23505') throw error;
     }
     if (!code) throw new Error('code');
+    store.set('settings', JSON.stringify(settings));
     const { error } = await sb.from('players').upsert({ id: pid, room_code: code, name, color: 0, playlist: null, tracks: null, score: 0, last_gain: 0, joined_at: new Date().toISOString(), avatar: myAvatar, avatar_v: myAvatar ? Date.now() : null });
     if (error) throw error;
     await enterRoom(code);
@@ -419,6 +424,42 @@ async function stopGame() {
 }
 $('leave').onclick = askLeave;
 document.querySelectorAll('[data-quit]').forEach((b) => (b.onclick = askLeave));
+
+// ================= game settings (host, in the waiting room) =================
+const SEGS = [
+  ['per', 'Manches par joueur', [[5, '5'], [10, '10'], [15, '15'], [20, '20']]],
+  ['time', 'Temps pour répondre', [[10, '10 s'], [15, '15 s'], [20, '20 s'], [30, '30 s']]],
+  ['audio', 'Où joue le son', [['all', 'Tous les tels'], ['host', 'Mon tel seulement']]],
+];
+function openSettings() {
+  if (!S.isHost || S.room?.status !== 'lobby') return;
+  const cur = { mode: 'mix', per: 10, time: 20, audio: 'all', ...(S.room.settings || {}) };
+  const tiles = [...document.querySelectorAll('#modes .mode')].map((b) => b.outerHTML.replace(/ on"/, '"').replace('class="mode"', `class="mode${b.dataset.v === cur.mode ? ' on' : ''}"`)).join('');
+  const segs = SEGS.map(([k, lab, opts]) => `<div class="opt"><span class="lab">${lab}</span><div class="seg" data-k="${k}">${opts.map(([v, t]) => `<button data-v="${v}" class="${String(cur[k]) === String(v) ? 'on' : ''}">${t}</button>`).join('')}</div>${k === 'per' ? '<p id="sHint"></p>' : ''}</div>`).join('');
+  openSheet(`<h3>Réglages de la partie</h3><div class="opt"><span class="lab">Mode de jeu</span><div class="modes" id="sModes">${tiles}</div></div>${segs}<button class="btn main" id="sSave">Valider</button>`, (box) => {
+    const hint = () => { const n = Math.max(2, S.players.filter((p) => p.playlist).length); box.querySelector('#sHint').textContent = `À ${n} joueurs, ça fait ${Math.min(cur.per, Math.floor(MAX_ROUNDS / n)) * n} manches.`; };
+    box.querySelectorAll('.seg').forEach((seg) => placePill(seg));
+    requestAnimationFrame(() => box.querySelectorAll('.seg').forEach(placePill));
+    hint();
+    box.addEventListener('click', (e) => {
+      const mode = e.target.closest('#sModes .mode');
+      if (mode) { box.querySelectorAll('#sModes .mode').forEach((x) => x.classList.toggle('on', x === mode)); cur.mode = mode.dataset.v; buzz(10); return; }
+      const b = e.target.closest('.seg button'); if (!b) return;
+      const seg = b.closest('.seg'); const k = seg.dataset.k;
+      seg.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
+      cur[k] = k === 'audio' ? b.dataset.v : +b.dataset.v; placePill(seg); hint(); buzz(8);
+    });
+    box.querySelector('#sSave').onclick = async (e) => {
+      const btn = e.currentTarget; busy(btn, true, '<span class="spinner"></span>');
+      const { mode, per, time, audio } = cur;
+      Object.assign(settings, { mode, per, time, audio }); store.set('settings', JSON.stringify(settings));
+      const { error } = await sb.from('rooms').update({ settings: { ...(S.room.settings || {}), mode, per, time, audio } }).eq('code', S.code).eq('status', 'lobby');
+      if (error) { busy(btn, false, 'Valider'); return toast('Pas enregistré, réessaie'); }
+      closeSheet(); toast('Réglages enregistrés'); sfx('pop'); refreshRoom();
+    };
+  });
+}
+$('lMode').addEventListener('click', (e) => { if (e.target.closest('#lSet')) openSettings(); });
 
 // host removes a player (someone who closed the app in the waiting room, for example)
 $('plist').addEventListener('click', (e) => {
@@ -548,6 +589,9 @@ function onRoom() {
   if (S.room.qv != null) S.room.qv = Number(S.room.qv);
   const was = S.isHost;
   S.isHost = S.room.host_id === pid;
+  const sk = S.room.status === 'lobby' ? JSON.stringify([S.room.settings?.mode, S.room.settings?.per, S.room.settings?.time, S.room.settings?.audio]) : null;
+  if (sk && S.setKey && sk !== S.setKey && !S.isHost) toast('L\'hôte a changé les réglages');
+  S.setKey = sk;
   if (S.hostKnown && !was && S.isHost) { toast('Tu es maintenant l\'hôte 👑'); $('lFoot')._h = null; S.endKey = ''; }
   S.hostKnown = true;
   render();
@@ -593,7 +637,7 @@ function renderLobby() {
   const n = Math.max(ready.length, 1);
   const total = Math.min(st.per || 10, Math.floor(MAX_ROUNDS / n)) * n;
   const duo = ready.length === 2 && st.mode !== 'blind' && st.mode !== 'year';
-  setHTML($('lMode'), `<span class="chip" style="background:${m.bg}">${m.ic} ${m.name}</span><span>${st.per} par joueur · ${st.time} s${st.audio === 'host' ? ' · son chez l\'hôte' : ''}</span>`);
+  setHTML($('lMode'), `<span class="chip" style="background:${m.bg}">${m.ic} ${m.name}</span><span>${st.per} par joueur · ${st.time} s${st.audio === 'host' ? ' · son chez l\'hôte' : ''}</span>${S.isHost ? '<button class="setbtn" id="lSet">⚙︎ Réglages</button>' : ''}`);
   $('lCount').textContent = `· ${S.players.length}${S.players.length >= MAX_PLAYERS - 3 ? `/${MAX_PLAYERS}` : ''}`;
   keyed($('plist'), S.players, (p) => p.id, (p) => { const off = !online(p.id); return `<div class="pitem ${off ? 'off' : ''}">${av(p)}<div class="n">${esc(p.name)}${p.id === pid ? ' <span class="muted small">(toi)</span>' : ''}${p.id === S.room.host_id ? '<span class="crown">HÔTE</span>' : ''}</div><div class="st ${off ? 'offl' : p.playlist ? 'ok' : ''}">${off ? 'hors ligne' : p.playlist ? `${p.playlist.count} sons` : '<span class="dots">choisit sa playlist</span>'}</div>${S.isHost && p.id !== pid ? `<button class="kick" data-kick="${p.id}" aria-label="Retirer ${esc(p.name)}">✕</button>` : ''}</div>`; });
   if (S.isHost) {
@@ -1139,6 +1183,8 @@ async function replay() {
   await sb.from('votes').delete().eq('room_code', S.code);
   await sb.from('players').update({ score: 0, last_gain: 0 }).eq('room_code', S.code);
   await sb.from('rooms').update({ status: 'lobby', round: null, queue: null, queue_len: 0 }).eq('code', S.code).eq('status', 'ended');
+  await refreshRoom();
+  setTimeout(openSettings, 450); // choose the mode and the rest before the next game
 }
 // every phone runs the game clock; the host acts first, the others take over if the host's phone sleeps
 function rankHere() {
