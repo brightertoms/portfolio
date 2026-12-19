@@ -725,9 +725,11 @@ function updateRevealFoot(last) {
   const box = $('rNext'); if (!box) return;
   const going = S.advancingFor === rd.i;
   const lbl = last ? 'Voir le classement' : 'Suivant';
-  setHTML(box, S.isHost
-    ? `<button class="btn main" id="nextBtn" style="width:100%" ${going ? 'disabled' : ''}>${going ? '<span class="spinner"></span>' : `${lbl} <span style="opacity:.45;font-weight:600">${s}</span>`}</button>`
-    : `<div class="wait small">${last ? 'Classement' : 'Manche suivante'} dans ${s} s · l'hôte peut passer avant</div>`);
+  // build once, then only change the text, so a tap is never lost while the countdown ticks
+  setHTML(box, S.isHost ? `<button class="btn main" id="nextBtn" style="width:100%"><span id="nbL"></span> <span id="nbS" style="opacity:.45;font-weight:600"></span></button>` : `<div class="wait small" id="nbW"></div>`);
+  const put = (id, v) => { const e = $(id); if (e && e.textContent !== v) e.textContent = v; };
+  if (S.isHost) { put('nbL', going ? '…' : lbl); put('nbS', going ? '' : String(s)); $('nextBtn').disabled = going; }
+  else put('nbW', `${last ? 'Classement' : 'Manche suivante'} dans ${s} s · l'hôte peut passer avant`);
 }
 $('rFoot').addEventListener('click', (e) => {
   if (!e.target.closest('#nextBtn') || !S.isHost) return;
