@@ -9,7 +9,10 @@ const MODES = {
   who: { name: 'Qui écoute ?', ic: '👀', bg: '#ff5e7e' },
   blind: { name: 'Blind test', ic: '⚡', bg: '#4da3ff' },
   playlist: { name: 'Playlist mystère', ic: '🕵️', bg: '#ffb547' },
+  year: { name: 'C\'est sorti quand ?', ic: '📅', bg: '#b98cff' },
 };
+const MAX_PLAYERS = 20;
+const MAX_ROUNDS = 120;
 const REVEAL_MS = 10000;
 const LEAD_MS = 6200;
 const $ = (id) => document.getElementById(id);
@@ -144,7 +147,7 @@ function loadTrack(r) {
   decks[1 - idx].pause();
   cur = idx;
   playTimer = setTimeout(() => startAt(r), Math.max(0, r.t0 - now()));
-  const nxt = S.room?.queue?.[r.i + 1]; if (nxt) setTimeout(() => preload(nxt.preview), 1500);
+  getQueue().then((q) => { const nxt = q?.[r.i + 1]; if (nxt) setTimeout(() => preload(nxt.preview), 1500); });
 }
 function startAt(r) {
   if (!wantsAudio() || S.room?.round?.i !== r.i) return;
@@ -208,7 +211,7 @@ document.addEventListener('visibilitychange', () => {
 
 // ================= data =================
 async function refreshRoom() {
-  const { data, error } = await sb.from('rooms').select('*').eq('code', S.code).maybeSingle();
+  const { data, error } = await sb.from('rooms').select('code,host_id,settings,status,round,queue_len,qv').eq('code', S.code).maybeSingle();
   if (error || !S.code) return;
   if (!data) { toast('Cette partie n\'existe plus'); return exitRoom(); }
   S.room = data; onRoom();
@@ -241,7 +244,7 @@ async function refreshVotes() {
   S.ready = (data || []).filter((v) => v.round_idx === 100000 + r.i);
   if (S.room?.round?.phase === 'play') renderVoted();
 }
-let plT;
+let plT, vT;
 function subscribe() {
   if (S.channel) sb.removeChannel(S.channel);
   const ch = sb.channel('room-' + S.code, { config: { presence: { key: pid } } });
@@ -250,14 +253,15 @@ function subscribe() {
   ch.on('presence', { event: 'sync' }, () => { S.online = new Set(Object.keys(ch.presenceState())); if (S.room?.status === 'lobby') renderLobby(); })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'rooms', filter: 'code=eq.' + S.code }, (p) => { if (p.new && p.new.code) { S.room = p.new; onRoom(); } })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'players', filter: 'room_code=eq.' + S.code }, () => { clearTimeout(plT); plT = setTimeout(refreshPlayers, 120); })
-    .on('postgres_changes', { event: '*', schema: 'public', table: 'votes', filter: 'room_code=eq.' + S.code }, () => refreshVotes())
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'votes', filter: 'room_code=eq.' + S.code }, () => { clearTimeout(vT); vT = setTimeout(refreshVotes, 90); })
     .subscribe((st) => { if (st === 'SUBSCRIBED') ch.track({ at: Date.now() }); });
   clearInterval(S.poll);
-  S.poll = setInterval(() => { if (!S.code) return; refreshRoom(); refreshPlayers(); if (S.room?.status === 'playing') refreshVotes(); }, 2500);
+  // safety net in case a live update gets lost; live updates do the real work
+  S.poll = setInterval(() => { if (!S.code || document.visibilityState !== 'visible') return; refreshRoom(); refreshPlayers(); if (S.room?.status === 'playing') refreshVotes(); }, 3500);
 }
 async function enterRoom(code) {
   S.code = code; store.set('room', code);
-  Object.assign(S, { lastKey: '', mineKey: null, revealing: false, advancing: false, revealDrawn: null, endKey: '', revealingFor: null, advancingFor: null, ready: [], votes: [], myVotes: {}, online: null, hostGone: 0, hostKnown: false, clip: false, final: null });
+  Object.assign(S, { lastKey: '', mineKey: null, revealing: false, advancing: false, revealDrawn: null, endKey: '', revealingFor: null, advancingFor: null, ready: [], votes: [], myVotes: {}, online: null, hostGone: 0, hostKnown: false, clip: false, final: null, queue: null, qv: 0 });
   $('lFoot')._h = null; $('meCard')._h = null;
   guard();
   await syncClock();
@@ -271,7 +275,7 @@ function exitRoom() {
   clearInterval(S.poll); clearTimeout(plT);
   stopAudio(); keepAwake(false); closeSheet();
   $('unlock').classList.remove('on');
-  Object.assign(S, { code: null, room: null, players: [], votes: [], ready: [], channel: null, online: null, isHost: false, lastKey: '', mineKey: null, revealingFor: null, advancingFor: null, revealDrawn: null, endKey: '', hostGone: 0, hostKnown: false, clip: false });
+  Object.assign(S, { code: null, room: null, players: [], votes: [], ready: [], channel: null, online: null, isHost: false, lastKey: '', mineKey: null, revealingFor: null, advancingFor: null, revealDrawn: null, endKey: '', hostGone: 0, hostKnown: false, clip: false, queue: null, qv: 0 });
   ambient(null);
   store.set('room', null);
   setMode('home');
@@ -349,7 +353,7 @@ $('doJoin').onclick = async () => {
     const { data: ps } = await sb.from('players').select('id,color,name').eq('room_code', code);
     const me = ps.find((p) => p.id === pid);
     if (room.status !== 'lobby' && !me) return setErr('jErr', 'La partie a déjà commencé');
-    if (ps.length >= 12 && !me) return setErr('jErr', 'La partie est pleine (12 joueurs max)');
+    if (ps.length >= MAX_PLAYERS && !me) return setErr('jErr', `La partie est pleine (${MAX_PLAYERS} joueurs max)`);
     if (!me && ps.some((p) => p.name.toLowerCase() === name.toLowerCase())) return setErr('jErr', 'Ce prénom est déjà pris dans la partie');
     if (me) {
       await sb.from('players').update(myAvatar ? { name, avatar: myAvatar, avatar_v: Date.now() } : { name }).eq('id', pid);
@@ -439,23 +443,55 @@ $('invite').onclick = async () => {
 let pickCb = null;
 function showPick() { ['cPickImg', 'jPickImg'].forEach((id) => { const el = $(id); if (el) el.innerHTML = myAvatar ? `<img src="${myAvatar}" alt="">` : '📷'; }); }
 function pickPhoto(cb) { pickCb = cb || null; const i = $('photoIn'); i.value = ''; i.click(); }
-async function shrink(file) {
-  const url = URL.createObjectURL(file);
-  try {
-    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
-    const N = 192; const c = document.createElement('canvas'); c.width = c.height = N;
-    const s = Math.min(img.naturalWidth, img.naturalHeight);
-    c.getContext('2d').drawImage(img, (img.naturalWidth - s) / 2, (img.naturalHeight - s) / 2, s, s, 0, 0, N, N);
-    return c.toDataURL('image/jpeg', 0.8);
-  } finally { URL.revokeObjectURL(url); }
+// photo editor: drag to place the face, pinch or slide to zoom, saved as a square that fills the circle
+function openCrop(file) {
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    let done = false;
+    const finish = (v) => { if (done) return; done = true; URL.revokeObjectURL(url); resolve(v); };
+    img.onerror = () => { finish(null); toast('Cette photo ne passe pas, essaie une autre'); };
+    img.onload = () => {
+      openSheet(`<h3>Ta photo</h3><p>Glisse pour centrer ton visage, pince ou utilise la barre pour zoomer.</p><div class="crop" id="crop"></div><input class="zoom" id="cropZoom" type="range" min="1" max="4" step="0.01" value="1" aria-label="Zoom"><button class="btn main" id="cropOk">Valider</button>`, (box) => {
+        const stage = box.querySelector('#crop'); const zoom = box.querySelector('#cropZoom');
+        stage.appendChild(img); stage.insertAdjacentHTML('beforeend', '<i></i>');
+        const W = img.naturalWidth, H = img.naturalHeight;
+        let size = stage.clientWidth || 280, base = size / Math.min(W, H), z = 1, x = 0, y = 0;
+        const clamp = () => { const sc = base * z; x = Math.min(0, Math.max(size - W * sc, x)); y = Math.min(0, Math.max(size - H * sc, y)); };
+        const draw = () => { clamp(); img.style.transform = `translate(${x}px,${y}px) scale(${base * z})`; };
+        const zoomTo = (nz, cx = size / 2, cy = size / 2) => { nz = Math.min(4, Math.max(1, nz)); const k = nz / z; x = cx - (cx - x) * k; y = cy - (cy - y) * k; z = nz; zoom.value = z; draw(); };
+        x = (size - W * base) / 2; y = (size - H * base) / 2; draw();
+        const pts = new Map(); let pinch = null;
+        stage.addEventListener('pointerdown', (e) => { stage.setPointerCapture(e.pointerId); pts.set(e.pointerId, { x: e.clientX, y: e.clientY }); });
+        stage.addEventListener('pointermove', (e) => {
+          const p = pts.get(e.pointerId); if (!p) return;
+          if (pts.size === 1) { x += e.clientX - p.x; y += e.clientY - p.y; pts.set(e.pointerId, { x: e.clientX, y: e.clientY }); draw(); return; }
+          pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+          const [a, b2] = [...pts.values()]; const d = Math.hypot(a.x - b2.x, a.y - b2.y); const r = stage.getBoundingClientRect();
+          if (!pinch) pinch = { d, z }; else zoomTo(pinch.z * d / pinch.d, (a.x + b2.x) / 2 - r.left, (a.y + b2.y) / 2 - r.top);
+        });
+        const up = (e) => { pts.delete(e.pointerId); if (pts.size < 2) pinch = null; };
+        stage.addEventListener('pointerup', up); stage.addEventListener('pointercancel', up);
+        stage.addEventListener('wheel', (e) => { e.preventDefault(); const r = stage.getBoundingClientRect(); zoomTo(z * (e.deltaY < 0 ? 1.08 : 0.92), e.clientX - r.left, e.clientY - r.top); }, { passive: false });
+        zoom.addEventListener('input', () => zoomTo(+zoom.value));
+        box.querySelector('#cropOk').onclick = () => {
+          const N = 256; const c = document.createElement('canvas'); c.width = c.height = N;
+          const sc = base * z; const g = c.getContext('2d'); g.imageSmoothingQuality = 'high';
+          g.drawImage(img, -x / sc, -y / sc, size / sc, size / sc, 0, 0, N, N);
+          closeSheet(); finish(c.toDataURL('image/jpeg', 0.82));
+        };
+        // the sheet may close another way (backdrop, Annuler)
+        const watch = setInterval(() => { if (!$('sheet').classList.contains('on')) { clearInterval(watch); finish(null); } }, 300);
+      });
+    };
+    img.src = url;
+  });
 }
 $('photoIn').addEventListener('change', async (e) => {
   const f = e.target.files?.[0]; if (!f) return;
-  try {
-    const url = await shrink(f);
-    myAvatar = url; store.set('avatar', url); showPick(); buzz(15);
-    if (pickCb) await pickCb(url);
-  } catch { toast('Cette photo ne passe pas, essaie une autre'); }
+  const url = await openCrop(f); if (!url) return;
+  myAvatar = url; store.set('avatar', url); showPick(); buzz(15);
+  if (pickCb) await pickCb(url);
 });
 $('cPick').onclick = () => pickPhoto();
 $('jPick').onclick = () => pickPhoto();
@@ -550,13 +586,15 @@ function renderLobby() {
   const st = S.room.settings || {};
   const m = MODES[st.mode || 'who'];
   const ready = S.players.filter((p) => p.playlist && online(p.id));
-  const total = Math.min(120, (st.per || 10) * Math.max(ready.length, 1));
+  const n = Math.max(ready.length, 1);
+  const total = Math.min(st.per || 10, Math.floor(MAX_ROUNDS / n)) * n;
+  const duo = ready.length === 2 && st.mode !== 'blind' && st.mode !== 'year';
   setHTML($('lMode'), `<span class="chip" style="background:${m.bg}">${m.ic} ${m.name}</span><span>${st.per} par joueur · ${st.time} s${st.audio === 'host' ? ' · son chez l\'hôte' : ''}</span>`);
-  $('lCount').textContent = `· ${S.players.length}`;
+  $('lCount').textContent = `· ${S.players.length}${S.players.length >= MAX_PLAYERS - 3 ? `/${MAX_PLAYERS}` : ''}`;
   keyed($('plist'), S.players, (p) => p.id, (p) => { const off = !online(p.id); return `<div class="pitem ${off ? 'off' : ''}">${av(p)}<div class="n">${esc(p.name)}${p.id === pid ? ' <span class="muted small">(toi)</span>' : ''}${p.id === S.room.host_id ? '<span class="crown">HÔTE</span>' : ''}</div><div class="st ${off ? 'offl' : p.playlist ? 'ok' : ''}">${off ? 'hors ligne' : p.playlist ? `${p.playlist.count} sons` : '<span class="dots">choisit sa playlist</span>'}</div>${S.isHost && p.id !== pid ? `<button class="kick" data-kick="${p.id}" aria-label="Retirer ${esc(p.name)}">✕</button>` : ''}</div>`; });
   if (S.isHost) {
     const ok = ready.length >= 2;
-    setHTML($('lFoot'), `<p class="small" style="text-align:center;margin:0;font-weight:700">${ok ? `≈ ${total} manches${ready.length === 2 && st.mode !== 'blind' ? ' · à 2 c\'est du Blind test, un 3e joueur débloque les autres modes' : ready.length < S.players.length ? ' · ceux sans playlist votent quand même' : ''}` : 'Il faut au moins 2 joueurs connectés avec une playlist.'}</p><button class="btn main" id="start" ${ok && !S.preparingHere ? '' : 'disabled'}>Lancer la partie</button>`);
+    setHTML($('lFoot'), `<p class="small" style="text-align:center;margin:0;font-weight:700">${ok ? `≈ ${total} manches${duo ? ' · à 2 : Blind test et « C\'est sorti quand ? ». Dès 3 joueurs, tous les modes' : ready.length < S.players.length ? ' · ceux sans playlist votent quand même' : ''}` : 'Il faut au moins 2 joueurs connectés avec une playlist.'}</p><button class="btn main" id="start" ${ok && !S.preparingHere ? '' : 'disabled'}>Lancer la partie</button>`);
   } else {
     setHTML($('lFoot'), `<div class="wait"><span class="dots">En attente de l'hôte</span></div>`);
   }
@@ -583,7 +621,7 @@ function renderPlay(fresh) {
     $('pDisc').classList.remove('hurry'); $('pCd').innerHTML = '';
     $('pDisc').classList.toggle('sm', type !== 'who');
     ambient(null);
-    const RULES = { who: 'Un son joue. Trouve dans quelle playlist il est. Ça peut être plusieurs personnes.', blind: 'Un son joue. Trouve lequel c\'est parmi 4, le plus vite possible.', playlist: '4 sons d\'une même playlist défilent. Devine à qui elle est.' };
+    const RULES = { who: 'Un son joue. Trouve dans quelle playlist il est. Ça peut être plusieurs personnes.', blind: 'Un son joue. Trouve lequel c\'est parmi 4, le plus vite possible.', year: 'Un son joue. Devine l\'année où il est sorti.', playlist: '4 sons d\'une même playlist défilent. Devine à qui elle est.' };
     $('pIntro').innerHTML = `<div class="ic">${MODES[type].ic}</div><div class="k">Manche ${rd.i + 1} sur ${total}</div><h2>${MODES[type].name}</h2><p>${RULES[type]}</p>`;
     S.clip = false;
     const body = $('pBody'); body._h = null; body.innerHTML = '';
@@ -592,6 +630,8 @@ function renderPlay(fresh) {
       body.innerHTML = (type === 'playlist' ? '<div class="cards" id="pCards">' + [0, 1, 2, 3].map((i) => `<div class="pcard hid" data-i="${i}">?</div>`).join('') + '</div>' : '') + `<div class="card mine-round"><div style="font-size:40px">🤫</div><div class="big2">${type === 'playlist' ? 'C\'est ta playlist !' : 'C\'est ton son !'}</div><div style="font-weight:700">${others.length ? `${names(others)} l'a aussi. ` : ''}Fais genre de rien, les autres cherchent…</div></div>`;
     } else if (type === 'blind') {
       body.innerHTML = `<div class="q">C'est quoi ce titre ?</div><div class="choices" id="pChoices">${rd.choices.map((c, i) => `<button class="vote choice kr enter" style="--d:${[0, 50, 90, 120][i]}ms" data-c="${i}"><span class="lt">${'ABCD'[i]}</span><span class="ct"><b>${esc(shortTitle(c.t ?? c))}</b><small>${esc(c.a || '')}</small></span></button>`).join('')}</div>`;
+    } else if (type === 'year') {
+      body.innerHTML = `<div class="q">C'est sorti quand ?</div><div class="choices years" id="pChoices">${rd.choices.map((y, i) => `<button class="vote choice kr enter" style="--d:${[0, 50, 90, 120][i]}ms" data-c="${i}"><b class="yr">${esc(y)}</b></button>`).join('')}</div>`;
     } else {
       body.innerHTML = `${type === 'playlist' ? '<div class="cards" id="pCards">' + [0, 1, 2, 3].map((i) => `<div class="pcard hid" data-i="${i}">?</div>`).join('') + '</div>' : ''}<div class="q">${type === 'playlist' ? 'C\'est la playlist de qui ?' : 'C\'est le son de qui ?'}</div>${type === 'who' ? '<div class="qsub">Ça peut être plusieurs personnes</div>' : ''}<div class="grid" id="pVotes"></div>${type === 'who' ? '<button class="btn main submit" id="pSend" disabled>Valider</button>' : ''}`;
     }
@@ -656,6 +696,7 @@ function guessText(rd, x) {
   const g = x.guesses || [];
   if (!g.length) return 'pas de réponse';
   if (rd.type === 'blind') { const c = rd.choices?.[g[0]]; return '« ' + esc(shortTitle(c?.t ?? c ?? '?')) + ' »'; }
+  if (rd.type === 'year') return 'a dit ' + esc(rd.choices?.[g[0]] ?? '?');
   return 'a dit ' + names(g);
 }
 function renderReveal() {
@@ -676,7 +717,7 @@ function renderReveal() {
     $('rLabel').innerHTML = rd.track?.art ? `<img src="${esc(rd.track.art)}" alt="">` : 'ON<br>REPEAT';
     $('rTitle').textContent = pl ? '' : shortTitle(rd.track?.title); $('rArtist').textContent = pl ? '' : (rd.track?.artist || '');
     const ownIds = (pl ? [rd.target] : (rd.owners || [])).filter(Boolean);
-    $('rWho').textContent = rd.void ? `${(rd.gone || []).join(', ') || 'Le joueur'} a quitté la partie` : !ownIds.length ? '' : pl ? 'C\'était la playlist de' : type === 'blind' ? 'Le son de' : 'C\'était dans la playlist de';
+    $('rWho').textContent = rd.void ? `${(rd.gone || []).join(', ') || 'Le joueur'} a quitté la partie` : type === 'year' ? `Sorti en ${rd.track?.year ?? rd.choices?.[rd.answer] ?? '?'}${ownIds.length ? ' · le son de' : ''}` : !ownIds.length ? '' : pl ? 'C\'était la playlist de' : type === 'blind' ? 'Le son de' : 'C\'était dans la playlist de';
     const owners = rd.void ? [] : ownIds.map((id) => byId(id) || { id, name: nameOf(id) || '?', color: 0 });
     $('rOwners').innerHTML = owners.map((p, i) => `<span class="owner" style="background:${color(p)};--i:${i}">${av(p)}${esc(p.name)}</span>`).join('');
     document.querySelectorAll('#s-reveal .song .ti, #s-reveal .song .ar, #rWho, #rRes').forEach((el) => { el.style.animation = 'none'; void el.offsetWidth; el.style.animation = ''; });
@@ -685,7 +726,7 @@ function renderReveal() {
     let good = false;
     if (rd.void) mb.textContent = 'Manche annulée';
     else if (myRes?.role === 'owner') { mb.textContent = myRes.gain ? `Bien caché ! +${myRes.gain}` : 'Grillé 😅'; good = myRes.gain > 0; }
-    else if (myRes?.gain > 0) { mb.textContent = myRes.ok ? (type === 'blind' ? `Trouvé ! +${myRes.gain}` : `Bien vu ! +${myRes.gain}`) : `Presque… +${myRes.gain}`; good = true; }
+    else if (myRes?.gain > 0) { mb.textContent = myRes.ok ? (type === 'blind' || type === 'year' ? `Trouvé ! +${myRes.gain}` : `Bien vu ! +${myRes.gain}`) : `Presque… +${myRes.gain}`; good = true; }
     else if (myRes?.guesses?.length) mb.textContent = 'Raté…';
     else mb.textContent = 'Trop lent !';
     if (good) mb.classList.add('good');
@@ -829,92 +870,128 @@ function tick() {
 requestAnimationFrame(tick);
 
 // ================= host logic =================
-function roundTypes(mode, n) {
-  if (mode !== 'mix') return Array(n).fill(mode);
-  const base = ['who', 'blind', 'playlist'];
-  const out = [];
-  for (let i = 0; i < n; i++) { const r = Math.random(); out.push(i < 3 && n >= 3 ? base[i] : r < 0.45 ? 'who' : r < 0.75 ? 'blind' : 'playlist'); }
+// with 2 players, "whose song?" has only one possible answer, so Mix uses the quiz modes only
+const MIX3 = [['who', 0.32], ['blind', 0.28], ['playlist', 0.2], ['year', 0.2]];
+const MIX2 = [['blind', 0.6], ['year', 0.4]];
+function roundTypes(mode, n, players) {
+  const duo = players < 3;
+  if (mode !== 'mix' && !(duo && (mode === 'who' || mode === 'playlist'))) return Array(n).fill(mode);
+  const table = duo ? MIX2 : MIX3;
+  const out = table.map(([t]) => t).slice(0, n); // every mode shows up at least once
+  while (out.length < n) { let r = Math.random(); out.push((table.find(([, w]) => (r -= w) < 0) || table[0])[0]); }
   return shuffle(out);
+}
+// wrong answers that never give the right one away: either 4 songs by the same artist, or 4 different artists
+function pickDecoys(s, pool) {
+  const ma = mainArtist(s.artist); const ct = cleanTitle(s.title);
+  const cands = shuffle(pool.filter((t) => t && t.title && cleanTitle(t.title) !== ct));
+  const same = []; const sameT = new Set([ct]);
+  for (const t of cands) { const c = cleanTitle(t.title); if (mainArtist(t.artist) !== ma || sameT.has(c)) continue; sameT.add(c); same.push(t); if (same.length === 3) break; }
+  const diff = []; const arts = new Set([ma]); const diffT = new Set([ct]);
+  for (const t of cands) { const a = mainArtist(t.artist); const c = cleanTitle(t.title); if (!a || arts.has(a) || diffT.has(c)) continue; arts.add(a); diffT.add(c); diff.push(t); if (diff.length === 3) break; }
+  if (same.length === 3 && (diff.length < 3 || Math.random() < 0.5)) return same;
+  return diff.length === 3 ? diff : null;
+}
+// 4 years, at least 2 years apart, so a remaster one year off never makes two answers "right"
+function yearChoices(y) {
+  const max = new Date().getFullYear(); const out = [y];
+  for (const o of shuffle([-9, -7, -5, -4, -3, -2, 2, 3, 4, 5, 7, 9])) {
+    const v = y + o; if (v > max || v < 1950 || out.some((x) => Math.abs(x - v) < 2)) continue;
+    out.push(v); if (out.length === 4) break;
+  }
+  return out.length === 4 ? out.sort((a, b) => a - b) : null;
+}
+function makeRound(type, s, own, pool) {
+  if (type === 'year' && s.year) { const ys = yearChoices(s.year); if (ys) return { type: 'year', ...s, owners: own, choices: ys, answer: ys.indexOf(s.year) }; }
+  if (type === 'blind' || type === 'year') {
+    const d = pickDecoys(s, pool);
+    if (d) { const right = { t: s.title, a: s.artist }; const choices = shuffle([right, ...d.map((x) => ({ t: x.title, a: x.artist }))]); return { type: 'blind', ...s, owners: own, choices, answer: choices.indexOf(right) }; }
+  }
+  return { type: 'who', ...s, owners: own };
+}
+// the list of rounds lives in its own table: it is big, and phones only need it at the end of a round
+async function getQueue() {
+  const want = S.room?.qv || 0;
+  if (!want) return null;
+  if (S.queue && S.qv === want) return S.queue;
+  if (!S.qFetch) {
+    const code = S.code;
+    S.qFetch = sb.from('room_queues').select('queue,qv').eq('code', code).maybeSingle()
+      .then(({ data }) => { if (data && S.code === code && data.qv === (S.room?.qv || 0)) { S.queue = data.queue; S.qv = data.qv; } })
+      .catch(() => { })
+      .finally(() => { S.qFetch = null; });
+  }
+  await S.qFetch;
+  return S.queue && S.qv === (S.room?.qv || 0) ? S.queue : null;
 }
 async function startGame() {
   if (S.preparingHere || S.room?.status !== 'lobby') return;
   S.preparingHere = true; S.prepCancel = false;
   const btn = $('start'); busy(btn, true, '<span class="spinner"></span>'); $('lFoot')._h = null;
   const st = S.room.settings;
-  const mode = st.mode || 'who';
+  const mode = st.mode || 'mix';
   const code = S.code;
   await sb.from('votes').delete().eq('room_code', code);
   const { data: claimed } = await sb.from('rooms').update({ status: 'preparing', round: { prep: Math.round(now()) }, queue: null }).eq('code', code).eq('status', 'lobby').select('code');
   if (!claimed?.length) { S.preparingHere = false; return; }
   $('loadTxt').textContent = 'On prépare les sons'; $('loadBar').style.width = '4%';
   try {
-    const { data: pl } = await sb.from('players').select('id,name,tracks').eq('room_code', S.code);
-    const ps = pl.filter((p) => p.tracks?.length && online(p.id)); // phones that closed the app don't bring their songs
+    const { data: pl } = await sb.from('players').select('id,name,tracks').eq('room_code', code);
+    const ps = (pl || []).filter((p) => p.tracks?.length && online(p.id)); // phones that closed the app don't bring their songs
     if (ps.length < 2) throw new Error('players');
-    const per = Math.max(1, Math.min(st.per || 10, Math.floor(120 / ps.length)));
-    const used = new Set(st.used || []);
+    const per = Math.max(1, Math.min(st.per || 10, Math.floor(MAX_ROUNDS / ps.length)));
+    const { data: qrow } = await sb.from('room_queues').select('used').eq('code', code).maybeSingle();
+    const used = new Set(qrow?.used || st.used || []);
     // who owns which song (same title + main artist = same song)
     const owners = new Map();
     const allTracks = [];
     for (const p of ps) for (const t of p.tracks) { const k = songKey(t); if (!owners.has(k)) { owners.set(k, new Set()); allTracks.push(t); } owners.get(k).add(p.id); }
     const plans = ps.map((p) => {
-      let types = roundTypes(ps.length < 3 ? 'blind' : mode, per); // with 2 players, "whose song?" has only one possible answer
+      let types = roundTypes(mode, per, ps.length);
       const uniq = new Set(p.tracks.map(songKey)).size;
       const needOf = (ts) => ts.reduce((s, x) => s + (x === 'playlist' ? 4 : 1), 0);
       while (needOf(types) > uniq && types.includes('playlist')) types[types.indexOf('playlist')] = mode === 'playlist' ? null : 'who';
       types = types.filter(Boolean).slice(0, uniq);
-      return { p, types, need: needOf(types) };
+      return { p, types, need: needOf(types), years: types.includes('year') };
     });
     let got = 0; const need = plans.reduce((s, x) => s + x.need, 0);
     const bump = () => { got++; $('loadBar').style.width = Math.min(100, 4 + 96 * got / Math.max(1, need)) + '%'; $('loadSub').textContent = `${Math.min(got, need)} / ${need} sons prêts`; };
     const taken = new Set();
-    const pickFor = async ({ p, need }) => {
+    const pickFor = async ({ p, need, years }) => {
       const seen = new Set();
       const all = p.tracks.filter((t) => { const k = songKey(t); if (seen.has(k)) return false; seen.add(k); return true; });
       const fresh = shuffle(all.filter((t) => !used.has(songKey(t))));
       const pool = fresh.length >= need ? fresh : [...fresh, ...shuffle(all.filter((t) => used.has(songKey(t))))];
-      const out = []; let idx = 0;
-      while (out.length < need && idx < pool.length) {
+      const out = []; let idx = 0; let tries = 0;
+      while (out.length < need && idx < pool.length && tries++ < 6) {
         const batch = [];
         while (batch.length < Math.min(40, (need - out.length) + 4) && idx < pool.length) { const t = pool[idx++]; if (!taken.has(songKey(t))) batch.push(t); }
         if (!batch.length) break;
-        const { data } = await sb.functions.invoke('playlist', { body: { resolve: batch } });
-        for (const t of data?.tracks || []) {
+        let res = null;
+        for (let a = 0; a < 2 && !res; a++) { const { data } = await sb.functions.invoke('playlist', { body: { resolve: batch, years } }); res = data?.tracks || null; }
+        for (const t of res || []) {
           const k = songKey(t);
           if (!t.preview || out.length >= need || taken.has(k)) continue;
           taken.add(k);
-          out.push({ title: t.title, artist: t.artist, art: t.art || '', preview: t.preview, k });
+          out.push({ title: t.title, artist: t.artist, art: t.art || '', preview: t.preview, year: t.year || null, k });
           bump();
         }
       }
       return out;
     };
     const songs = await Promise.all(plans.map(pickFor));
-    const decoys = (s) => {
-      const ma = mainArtist(s.artist); const ct = cleanTitle(s.title);
-      const cands = shuffle(allTracks.filter((t) => cleanTitle(t.title) !== ct));
-      const same = cands.filter((t) => mainArtist(t.artist) === ma).slice(0, 2);
-      const pick = []; const seenT = new Set([ct]);
-      for (const t of [...same, ...cands]) { const c = cleanTitle(t.title); if (seenT.has(c)) continue; seenT.add(c); pick.push(t); if (pick.length === 3) break; }
-      return pick;
-    };
     const groups = plans.map((plan, gi) => {
       const list = songs[gi]; const rounds = [];
       for (const type of plan.types) {
         if (type === 'playlist') {
           if (list.length < 4) continue;
           const cards = list.splice(0, 4);
-          rounds.push({ type, target: plan.p.id, preview: cards[0].preview, cards: cards.map(({ title, artist, art, preview }) => ({ title, artist, art, preview })), keys: cards.map((c) => c.k), by: plan.p.id });
+          rounds.push({ type, target: plan.p.id, preview: cards[0].preview, cards: cards.map(({ title, artist, art, preview, year }) => ({ title, artist, art, preview, year })), keys: cards.map((c) => c.k), by: plan.p.id });
         } else {
           const s = list.shift(); if (!s) continue;
-          const own = [...owners.get(s.k)];
-          if (type === 'blind') {
-            const d = decoys(s);
-            if (d.length < 3) { rounds.push({ type: 'who', ...s, owners: own, keys: [s.k], by: plan.p.id }); continue; }
-            const right = { t: s.title, a: s.artist };
-            const choices = shuffle([right, ...d.map((x) => ({ t: x.title, a: x.artist }))]);
-            rounds.push({ type, ...s, owners: own, choices, answer: choices.indexOf(right), keys: [s.k], by: plan.p.id });
-          } else rounds.push({ type: 'who', ...s, owners: own, keys: [s.k], by: plan.p.id });
+          const r = makeRound(type, s, [...owners.get(s.k)], allTracks);
+          if (r.type === 'who' && ps.length < 3) continue; // a "whose song?" round with 2 players is pointless
+          rounds.push({ ...r, keys: [s.k], by: plan.p.id });
         }
       }
       return rounds;
@@ -928,7 +1005,7 @@ async function startGame() {
     // in Mix, avoid the same mode twice in a row
     if (mode === 'mix') for (let i = 1; i < queue.length; i++) {
       if (queue[i].type !== queue[i - 1].type) continue;
-      const j = queue.findIndex((x, k) => k > i && x.type !== queue[i - 1].type && (k + 1 >= queue.length || true));
+      const j = queue.findIndex((x, k) => k > i && x.type !== queue[i - 1].type);
       if (j > 0) [queue[i], queue[j]] = [queue[j], queue[i]];
     }
     if (queue.length < 2) throw new Error('few');
@@ -936,9 +1013,14 @@ async function startGame() {
     const q = queue.map(({ keys, by, k, ...rest }) => rest);
     const ids = ps.map((p) => p.id);
     if (S.prepCancel || S.code !== code) return;
+    const qv = Date.now();
+    const { error: qe } = await sb.from('room_queues').upsert({ code, queue: q, used: newUsed, qv });
+    if (qe) throw qe;
+    S.queue = q; S.qv = qv;
     await sb.from('players').update({ score: 0, last_gain: 0 }).eq('room_code', code);
     preload(q[0].preview);
-    await sb.from('rooms').update({ status: 'playing', settings: { ...st, used: newUsed }, queue: q, queue_len: q.length, round: newRound(0, q, ids) }).eq('code', code).eq('status', 'preparing');
+    const { used: _old, ...cleanSettings } = st;
+    await sb.from('rooms').update({ status: 'playing', settings: cleanSettings, queue: null, queue_len: q.length, qv, round: newRound(0, q, ids) }).eq('code', code).eq('status', 'preparing');
   } catch (e) {
     console.error(e);
     if (S.code === code && !S.prepCancel) {
@@ -947,13 +1029,14 @@ async function startGame() {
     }
   } finally { S.preparingHere = false; if (S.code === code) { $('lFoot')._h = null; if (S.room?.status === 'lobby') renderLobby(); } }
 }
+const isQuiz = (t) => t === 'blind' || t === 'year';
 function newRound(i, q, ids) {
   const t = q[i];
   const base = (S.room.settings.time || 20) * 1000;
   const here = (id) => !S.players.length || !!byId(id);
   const r = { i, type: t.type, phase: 'play', t0: Math.round(now() + LEAD_MS), dur: t.type === 'playlist' ? Math.max(base, 16000) : base, ids: ids.filter(here), track: { preview: t.preview } };
   if (t.type === 'who') r.owners = (t.owners || []).filter(here);
-  if (t.type === 'blind') r.choices = t.choices;
+  if (isQuiz(t.type)) r.choices = t.choices;
   if (t.type === 'playlist') { r.target = t.target; r.cards = t.cards; }
   return r;
 }
@@ -961,27 +1044,32 @@ async function reveal(i) {
   if (S.revealingFor === i) return; S.revealingFor = i;
   try {
     const rd = S.room.round; if (rd.i !== i || rd.phase !== 'play') return;
-    const item = S.room.queue?.[rd.i]; if (!item) return;
-    const { data: votes } = await sb.from('votes').select('player_id,guesses,voted_at').eq('room_code', S.code).eq('round_idx', rd.i);
-    const { data: ps } = await sb.from('players').select('id,score').eq('room_code', S.code);
+    const q = await getQueue(); const item = q?.[rd.i];
+    if (!item) { S.revealingFor = null; return; } // list of rounds not loaded yet: the clock tries again
+    const [{ data: votes }, { data: ps }] = await Promise.all([
+      sb.from('votes').select('player_id,guesses,voted_at').eq('room_code', S.code).eq('round_idx', rd.i),
+      sb.from('players').select('id,score').eq('room_code', S.code),
+    ]);
+    if (!ps) throw new Error('players');
     const vOf = (id) => (votes || []).find((x) => x.player_id === id);
     const speed = (v) => v ? Math.max(0, Math.min(1, 1 - (Date.parse(v.voted_at) - rd.t0) / rd.dur)) : 0;
-    const present = new Set((ps || []).map((p) => p.id));
+    const present = new Set(ps.map((p) => p.id));
+    const quiz = isQuiz(rd.type);
     const allOwners = rd.type === 'playlist' ? [item.target] : (rd.owners || item.owners || []);
     const owners = allOwners.filter((id) => present.has(id));
-    const isVoid = rd.type !== 'blind' && !owners.length; // the only person who had this song left
-    const voters = ps.filter((p) => rd.type === 'blind' || !owners.includes(p.id));
+    const isVoid = !quiz && !owners.length; // the only person who had this song left
+    const voters = ps.filter((p) => quiz || !owners.includes(p.id));
     const results = ps.map((p) => {
       const v = vOf(p.id); const g = v?.guesses || [];
       let gain = 0; let role = 'voter'; let ok = false;
       if (isVoid) { /* nobody scores */ }
-      else if (rd.type === 'blind') {
+      else if (quiz) {
         ok = g.length && g[0] === item.answer;
         gain = ok ? 100 + Math.round(50 * speed(v)) : 0;
       } else if (owners.includes(p.id)) {
         role = 'owner';
         const fooled = voters.filter((o) => { const og = vOf(o.id)?.guesses; return og && og.length && !og.includes(p.id); }).length;
-        gain = 25 * fooled;
+        gain = Math.min(100, 25 * fooled); // capped, or the owner would win every round in a big group
       } else if (rd.type === 'playlist') {
         ok = g[0] === item.target;
         gain = ok ? 100 + Math.round(60 * speed(v)) : 0;
@@ -992,7 +1080,7 @@ async function reveal(i) {
       }
       return { id: p.id, guesses: g, gain, total: p.score + gain, role, ok: !!ok };
     });
-    const track = { preview: item.preview, title: item.title, artist: item.artist, art: item.art };
+    const track = { preview: item.preview, title: item.title, artist: item.artist, art: item.art, year: item.year || null };
     const nr = { ...rd, phase: 'reveal', target: item.target, answer: item.answer, track, results, shown: Math.round(now()), next: Math.round(now() + (isVoid ? 5000 : REVEAL_MS)) };
     if (rd.type !== 'playlist') nr.owners = owners;
     if (isVoid) { nr.void = true; nr.gone = allOwners.map((id) => NM[id]).filter(Boolean); }
@@ -1000,37 +1088,41 @@ async function reveal(i) {
     const { data, error } = await sb.from('rooms').update({ round: nr }).eq('code', S.code).eq('round->>i', String(i)).eq('round->>phase', 'play').select('code');
     if (error) throw error;
     if (!data?.length) return;
-    await Promise.all(results.map((x) => sb.from('players').update({ score: x.total, last_gain: x.gain }).eq('id', x.id)));
+    const { error: se } = await sb.rpc('apply_scores', { p_code: S.code, p: results.map(({ id, total, gain }) => ({ id, total, gain })) });
+    if (se) await Promise.all(results.map((x) => sb.from('players').update({ score: x.total, last_gain: x.gain }).eq('id', x.id)));
   } catch (e) { console.error(e); S.revealingFor = null; }
 }
-// turn a round into a blind test, with wrong answers taken from the other songs of the game
-function toBlind(t, pool) {
-  if (t.type === 'blind') return t;
+// turn a round into a quiz round, with wrong answers taken from the other songs of the game
+function toQuiz(t, pool) {
+  if (isQuiz(t.type)) return t;
   const s = t.type === 'playlist' ? t.cards?.[0] : t; if (!s?.preview) return null;
-  const ct = cleanTitle(s.title); const seen = new Set([ct]); const d = [];
-  for (const o of shuffle((pool || []).flatMap((x) => (x.type === 'playlist' ? x.cards || [] : [x])))) {
-    const c = cleanTitle(o.title); if (!o.title || seen.has(c)) continue;
-    seen.add(c); d.push({ t: o.title, a: o.artist }); if (d.length === 3) break;
-  }
-  if (d.length < 3) return null;
-  const right = { t: s.title, a: s.artist }; const choices = shuffle([right, ...d]);
-  return { type: 'blind', title: s.title, artist: s.artist, art: s.art || '', preview: s.preview, owners: t.type === 'playlist' ? [t.target] : t.owners, choices, answer: choices.indexOf(right) };
+  const songsPool = (pool || []).flatMap((x) => (x.type === 'playlist' ? x.cards || [] : [x]));
+  const r = makeRound(s.year && Math.random() < 0.4 ? 'year' : 'blind', { title: s.title, artist: s.artist, art: s.art || '', preview: s.preview, year: s.year || null }, t.type === 'playlist' ? [t.target] : t.owners, songsPool);
+  return r.type === 'who' ? null : r;
 }
 async function advance(i) {
   if (S.advancingFor === i) return; S.advancingFor = i;
   try {
     const r = S.room; const rd = r.round; if (rd.i !== i || rd.phase !== 'reveal') return;
+    const queue = await getQueue();
+    if (!queue) { S.advancingFor = null; return; }
     const here = (id) => !!byId(id);
     const ok = (t) => (t.type === 'playlist' ? here(t.target) : (t.owners || []).some(here));
-    const rest = (r.queue || []).slice(i + 1);
-    let keep = rest.filter(ok);
-    if ((rd.ids || []).filter(here).length < 3 && keep.some((t) => t.type !== 'blind')) keep = keep.map((t) => toBlind(t, r.queue)).filter(Boolean);
-    const q = [...(r.queue || []).slice(0, i + 1), ...keep];
-    const patch = !keep.length || S.players.length < 2 ? { status: 'ended' }
-      : keep.length === rest.length && keep.every((t, k) => t === rest[k]) ? { round: newRound(i + 1, q, rd.ids) }
-        : { queue: q, queue_len: q.length, round: newRound(i + 1, q, rd.ids) };
-    const { error } = await sb.from('rooms').update(patch).eq('code', S.code).eq('round->>i', String(i)).eq('round->>phase', 'reveal');
+    const rest = queue.slice(i + 1);
+    let keep = rest.filter(ok); // rounds that only depended on players who left are dropped
+    if ((rd.ids || []).filter(here).length < 3 && keep.some((t) => !isQuiz(t.type))) keep = keep.map((t) => toQuiz(t, queue)).filter(Boolean);
+    const changed = keep.length !== rest.length || keep.some((t, k) => t !== rest[k]);
+    if (!keep.length || S.players.length < 2) {
+      await sb.from('rooms').update({ status: 'ended' }).eq('code', S.code).eq('round->>i', String(i)).eq('round->>phase', 'reveal');
+      return;
+    }
+    const q = changed ? [...queue.slice(0, i + 1), ...keep] : queue;
+    const qv = changed ? Date.now() : r.qv;
+    const patch = { round: newRound(i + 1, q, rd.ids) };
+    if (changed) Object.assign(patch, { queue_len: q.length, qv });
+    const { data, error } = await sb.from('rooms').update(patch).eq('code', S.code).eq('round->>i', String(i)).eq('round->>phase', 'reveal').select('code');
     if (error) throw error;
+    if (changed && data?.length) { S.queue = q; S.qv = qv; for (let k = 0; k < 3; k++) { const { error: qe } = await sb.from('room_queues').update({ queue: q, qv }).eq('code', S.code); if (!qe) break; } }
   } catch (e) { console.error(e); S.advancingFor = null; }
 }
 async function replay() {
