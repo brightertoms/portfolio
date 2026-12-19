@@ -604,7 +604,7 @@ function onRoom() {
 }
 function render() {
   const r = S.room; if (!r || !S.code) return;
-  if (r.status === 'lobby') { stopAudio(); setMode(r.settings?.mode || 'home'); ambient(null); Object.assign(S, { lastKey: '', myVotes: {}, endKey: '', final: null, revealDrawn: null, revealingFor: null, advancingFor: null }); renderLobby(); show('lobby'); return; }
+  if (r.status === 'lobby') { stopAudio(); if (S.screen !== 'lobby') $('conf').innerHTML = ''; setMode(r.settings?.mode || 'home'); ambient(null); Object.assign(S, { lastKey: '', myVotes: {}, endKey: '', final: null, revealDrawn: null, revealingFor: null, advancingFor: null }); renderLobby(); show('lobby'); return; }
   if (r.status === 'preparing') { setMode('home'); renderLoad(); show('load'); return; }
   keepAwake(true);
   if (r.status === 'ended') { setMode('home'); ambient(null); renderEnd(); return; }
@@ -643,6 +643,11 @@ function renderLobby() {
   const n = Math.max(ready.length, 1);
   const total = Math.min(st.per || 10, Math.floor(MAX_ROUNDS / n)) * n;
   const duo = ready.length === 2 && st.mode !== 'blind' && st.mode !== 'year';
+  { // only the bonuses this game can actually have
+    const md = st.mode === 'playlist' ? 'intrus' : st.mode; const n3 = S.players.length >= 3;
+    $('bBluff').hidden = !(n3 && (md === 'mix' || md === 'who'));
+    $('bDuel').hidden = !(n3 && (md === 'mix' || md === 'blind' || md === 'year' || md === 'cover'));
+  }
   setHTML($('lMode'), `<span class="chip" style="background:${m.bg}">${m.ic} ${m.name}</span><span>${st.per} par joueur · ${st.time} s${st.audio === 'host' ? ' · son chez l\'hôte' : ''}</span>${S.isHost ? '<button class="setbtn" id="lSet">⚙︎ Réglages</button>' : ''}`);
   $('lCount').textContent = `· ${S.players.length}${S.players.length >= MAX_PLAYERS - 3 ? `/${MAX_PLAYERS}` : ''}`;
   keyed($('plist'), S.players, (p) => p.id, (p) => { const off = !online(p.id); return `<div class="pitem ${off ? 'off' : ''}">${av(p)}<div class="n">${esc(p.name)}${p.id === pid ? ' <span class="muted small">(toi)</span>' : ''}${p.id === S.room.host_id ? '<span class="crown">HÔTE</span>' : ''}</div><div class="st ${off ? 'offl' : p.playlist ? 'ok' : ''}">${off ? 'hors ligne' : p.playlist ? `${p.playlist.count} sons` : '<span class="dots">choisit sa playlist</span>'}</div>${S.isHost && p.id !== pid ? `<button class="kick" data-kick="${p.id}" aria-label="Retirer ${esc(p.name)}">✕</button>` : ''}</div>`; });
@@ -832,7 +837,7 @@ function renderReveal() {
     const owners = rd.void ? [] : ownIds.map((id) => byId(id) || { id, name: nameOf(id) || '?', color: 0 });
     $('rOwners').innerHTML = owners.map((p, i) => `<span class="owner" style="background:${color(p)};--i:${i}">${av(p)}${esc(p.name)}</span>`).join('');
     const winner = rd.winner ? nameOf(rd.winner) : null;
-    $('rSub').textContent = it && !rd.void ? `Les 4 autres : la playlist de ${nameOf(rd.target) || '?'}` : rd.duel ? (winner ? `⚔️ ${winner} gagne le duel` : '⚔️ Personne n\'a gagné le duel') : '';
+    $('rSub').textContent = it && !rd.void ? `Les 4 autres : la playlist ${deN(nameOf(rd.target))}` : rd.duel ? (winner ? `⚔️ ${winner} gagne le duel` : '⚔️ Personne n\'a gagné le duel') : '';
     document.querySelectorAll('#s-reveal .song .ti, #s-reveal .song .ar, #rWho, #rRes').forEach((el) => { el.style.animation = 'none'; void el.offsetWidth; el.style.animation = ''; });
     const mb = $('rMine');
     mb.className = 'mybanner';
@@ -907,7 +912,7 @@ function renderEnd() {
   const podium = [ps[1], ps[0], ps[2]];
   const h = [130, 180, 95];
   const d = firstTime ? [1.0, 1.8, 0.2] : [0, 0, 0];
-  $('ePod').innerHTML = podium.map((p, i) => p ? `<div class="pod" style="--d:${d[i]}s"><div class="who2">${i === 1 ? '<span class="crownico">👑</span>' : ''}${av(p)}<div class="nm">${esc(p.name)}</div><div class="sc">${p.score} pts</div></div><div class="blk" style="height:${h[i]}px;background:${color(p)}">${[2, 1, 3][i]}</div></div>` : '<div></div>').join('');
+  $('ePod').innerHTML = podium.map((p, i) => p ? `<div class="pod" style="--d:${d[i]}s"><div class="who2">${rk(ps.indexOf(p)) === 1 ? '<span class="crownico">👑</span>' : ''}${av(p)}<div class="nm">${esc(p.name)}</div><div class="sc">${p.score} pts</div></div><div class="blk" style="height:${h[i]}px;background:${color(p)}">${rk(ps.indexOf(p))}</div></div>` : '<div></div>').join('');
   $('eList').innerHTML = ps.map((p, i) => `<div class="ritem ${p.id === pid ? 'me' : ''}"><span class="rk">${rk(i)}</span>${av(p)}<div>${esc(p.name)}${p.id === pid ? ' <span class="muted small">(toi)</span>' : ''}</div><span class="tot" style="margin-left:auto">${p.score}</span></div>`).join('');
   renderAwards(ps);
   $('eFoot').innerHTML = (S.isHost ? `<button class="btn main" id="again">Rejouer</button>` : `<div class="wait">L'hôte peut relancer une partie</div>`) + `<button class="btn ghost" id="quit">Quitter</button>`;
@@ -937,7 +942,7 @@ async function renderAwards(ps) {
   for (let a = 0; a < ps.length; a++) for (let b = a + 1; b < ps.length; b++) {
     const A = sets[ps[a].id], B = sets[ps[b].id]; if (!A || !B) continue;
     let n = 0; for (const k of A) if (B.has(k)) n++;
-    if (n > 0 && (!pair || n > pair.n)) pair = { a: ps[a], b: ps[b], n };
+    if (n >= 2 && (!pair || n > pair.n)) pair = { a: ps[a], b: ps[b], n };
   }
   if (pair) out.push({ t: '💞 Âmes sœurs musicales', who: [pair.a, pair.b], d: `${pair.n} son${pair.n > 1 ? 's' : ''} en commun` });
   const fast = best((p) => { const x = st(p); return x.ok >= 2 ? -x.ms / x.ok : null; }, -Infinity);
@@ -1039,6 +1044,8 @@ requestAnimationFrame(tick);
 // with 2 players, "whose song?" has only one possible answer, so Mix uses the quiz modes only
 const MIX3 = [['who', 0.25], ['blind', 0.2], ['intrus', 0.15], ['year', 0.17], ['cover', 0.23]];
 const MIX2 = [['blind', 0.4], ['year', 0.3], ['cover', 0.3]];
+// "de Léa" but "d'Axel"
+const deN = (n) => (/^[aeiouyhàâäéèêëîïôöûüœæ]/i.test(n || '') ? 'd\'' : 'de ') + (n || '?');
 const isQuiz = (t) => t === 'blind' || t === 'year' || t === 'cover';
 function roundTypes(mode, n, players) {
   const duo = players < 3;
