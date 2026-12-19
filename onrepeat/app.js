@@ -713,7 +713,7 @@ function renderReveal() {
     }, 2150);
   }
   const last = rd.i + 1 >= total;
-  if (!$('nextBtn')) { $('rFoot').innerHTML = `<div class="nextbar"><i id="nextBar"></i></div><button class="btn main" id="nextBtn" style="width:100%"></button><div class="wait small" id="rReady" style="padding-top:8px"></div>`; $('nextBtn').onclick = sendReady; }
+  if (!$('nextBar')) $('rFoot').innerHTML = `<div class="nextbar"><i id="nextBar"></i></div><div id="rNext"></div>`;
   updateRevealFoot(last);
 }
 function updateRevealFoot(last) {
@@ -721,24 +721,19 @@ function updateRevealFoot(last) {
   const left = Math.max(0, rd.next - now());
   const s = Math.ceil(left / 1000);
   if ($('nextBar')) $('nextBar').style.transform = `scaleX(${Math.min(1, left / REVEAL_MS)})`;
-  const ready = new Set((S.ready || []).map((v) => v.player_id));
-  const on = S.players.filter((p) => online(p.id));
-  const me = ready.has(pid);
-  const b = $('nextBtn');
-  if (b) {
-    const txt = me ? `Prêt ✓ · on attend les autres` : last ? `Voir le classement (${s})` : `Je suis prêt (${s})`;
-    if (b.textContent !== txt) b.textContent = txt;
-    b.disabled = me;
-  }
-  const rr = $('rReady'); if (rr) { const n = on.filter((p) => ready.has(p.id)).length; const tx = n ? `${n}/${on.length} prêts` : 'Tout le monde prêt = on passe direct'; if (rr.textContent !== tx) rr.textContent = tx; }
+  // only the host moves on, for everybody; the others just watch the bar (it moves on by itself at the end)
+  const box = $('rNext'); if (!box) return;
+  const going = S.advancingFor === rd.i;
+  const lbl = last ? 'Voir le classement' : 'Suivant';
+  setHTML(box, S.isHost
+    ? `<button class="btn main" id="nextBtn" style="width:100%" ${going ? 'disabled' : ''}>${going ? '<span class="spinner"></span>' : `${lbl} <span style="opacity:.45;font-weight:600">${s}</span>`}</button>`
+    : `<div class="wait small">${last ? 'Classement' : 'Manche suivante'} dans ${s} s · l'hôte peut passer avant</div>`);
 }
-async function sendReady() {
+$('rFoot').addEventListener('click', (e) => {
+  if (!e.target.closest('#nextBtn') || !S.isHost) return;
   const rd = S.room?.round; if (!rd || rd.phase !== 'reveal') return;
-  if ((S.ready || []).some((v) => v.player_id === pid)) return;
-  S.ready = [...(S.ready || []), { player_id: pid }]; buzz(10); sfx('pop'); updateRevealFoot(rd.i + 1 >= S.room.queue_len);
-  await sb.from('votes').upsert({ room_code: S.code, round_idx: 100000 + rd.i, player_id: pid, guesses: ['ready'], voted_at: new Date(now()).toISOString() });
-  refreshVotes();
-}
+  buzz(10); sfx('pop'); advance(rd.i); updateRevealFoot(rd.i + 1 >= S.room.queue_len);
+});
 
 function renderEnd() {
   stopAudio();
@@ -1077,12 +1072,9 @@ setInterval(() => {
     const vs = voterIds(rd);
     const all = vs.length > 0 && vs.every((id) => done.has(id));
     const gone = (rd.type === 'who' && !(rd.owners || []).some((id) => byId(id))) || (rd.type === 'playlist' && !byId(rd.target));
-    if (t > rd.t0 + rd.dur + 300 + grace || (all && t > rd.t0 + 800 + grace) || (gone && t > rd.t0 - LEAD_MS + 1500 + grace)) reveal(rd.i);
+    if (t > rd.t0 + rd.dur + 300 + grace || (all && t > rd.t0 + 300 + grace) || (gone && t > rd.t0 - LEAD_MS + 1500 + grace)) reveal(rd.i);
   } else if (rd.phase === 'reveal') {
-    const ready = new Set((S.ready || []).map((v) => v.player_id));
-    const on = S.players.map((p) => p.id).filter(online);
-    const allReady = on.length > 0 && on.every((id) => ready.has(id));
-    if (t > rd.next + grace || (allReady && t > (rd.shown || 0) + 1500 + grace)) advance(rd.i);
+    if (t > rd.next + grace) advance(rd.i);
   }
 }, 250);
 
