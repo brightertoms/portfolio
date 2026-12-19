@@ -33,7 +33,7 @@ const color = (p) => COLORS[(p?.color ?? 0) % COLORS.length];
 const initial = (n) => esc((n || '?').trim().charAt(0).toUpperCase());
 const AV = {}; // player id -> { v, url } : profile photos, loaded once
 const av = (p, cls = '') => { const u = p?.id === pid ? (myAvatar || AV[p?.id]?.url) : AV[p?.id]?.url; return `<span class="av ${cls}" style="background:${color(p)}">${u && /^data:image\/jpeg;base64,/.test(u) ? `<img src="${u}" alt="">` : initial(p?.name)}</span>`; };
-const online = (id) => !S.online || !S.online.size || S.online.has(id);
+const online = (id) => id === pid || !S.online || !S.online.size || S.online.has(id);
 const byId = (id) => S.players.find((p) => p.id === id);
 const shuffle = (a) => { for (let i = a.length - 1; i > 0; i--) { const j = Math.random() * (i + 1) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; };
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -1116,7 +1116,14 @@ async function advance(i) {
     const ok = (t) => (t.type === 'playlist' ? here(t.target) : (t.owners || []).some(here));
     const rest = queue.slice(i + 1);
     let keep = rest.filter(ok); // rounds that only depended on players who left are dropped
-    if ((rd.ids || []).filter(here).length < 3 && keep.some((t) => !isQuiz(t.type))) keep = keep.map((t) => toQuiz(t, queue)).filter(Boolean);
+    if ((rd.ids || []).filter(here).length < 3 && keep.some((t) => !isQuiz(t.type))) {
+      keep = keep.map((t) => toQuiz(t, queue)).filter(Boolean);
+      for (let k = 1; k < keep.length; k++) { // still no same mode twice in a row
+        if (keep[k].type !== keep[k - 1].type) continue;
+        const j = keep.findIndex((x, m) => m > k && x.type !== keep[k - 1].type);
+        if (j > 0) [keep[k], keep[j]] = [keep[j], keep[k]];
+      }
+    }
     const changed = keep.length !== rest.length || keep.some((t, k) => t !== rest[k]);
     const end = !keep.length || S.players.length < 2;
     const q = changed ? [...queue.slice(0, i + 1), ...keep] : queue;
