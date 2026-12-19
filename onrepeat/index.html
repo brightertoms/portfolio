@@ -80,7 +80,7 @@ button{cursor:pointer;border:0;background:none;touch-action:manipulation;user-se
 .logo span{display:block;animation:slapy .7s var(--spring) both}
 .logo span:nth-child(2){animation-delay:.12s;transform:rotate(-2deg)}
 @keyframes slapy{from{opacity:0;transform:translateY(30px) scale(.7) rotate(5deg)}}
-.tag{font-size:18px;font-weight:700;font-stretch:108%;animation:enter .6s .55s var(--out) both}
+.tag{font-size:18px;font-weight:700;font-stretch:108%;margin-top:14px;animation:enter .6s .55s var(--out) both}
 .modes-mini{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;animation:enter .6s .7s var(--out) both}
 .modes-mini span{border:var(--b);border-radius:999px;padding:4px 11px;font-weight:800;font-size:13px;box-shadow:2px 2px 0 var(--ink)}
 .homebtns{width:100%;display:grid;gap:14px;animation:enter .6s .85s var(--out) both;padding-right:5px}
@@ -249,8 +249,9 @@ button{cursor:pointer;border:0;background:none;touch-action:manipulation;user-se
 .vote{flex:1;position:relative;min-height:66px;border-radius:20px;background:var(--paper);border:var(--b);box-shadow:4px 4px 0 var(--ink);display:flex;align-items:center;gap:10px;padding:10px 12px;font-weight:900;font-size:16px;text-align:left;transition:transform .18s var(--spring),box-shadow .15s,background .2s}
 .vote:active{transform:translate(3px,3px) scale(.97);box-shadow:1px 1px 0 var(--ink)}
 .vote .av{width:38px;height:38px;font-size:15px}
-.vote.sel{background:var(--sel,var(--lime));transform:rotate(-2deg) scale(1.03);box-shadow:6px 6px 0 var(--ink)}
-.vote.sel::after{content:"✓";position:absolute;top:-11px;right:-9px;width:28px;height:28px;border-radius:50%;background:var(--ink);color:#fff;display:grid;place-items:center;font-size:14px;animation:slap .35s var(--spring)}
+.vote.sel{background:var(--ink);color:#fff;transform:rotate(-2deg) scale(1.03);box-shadow:6px 6px 0 var(--paper),6px 6px 0 3px var(--ink)}
+.vote.sel .av{border-color:#fff}
+.vote.sel::after{content:"✓";position:absolute;top:-11px;right:-9px;width:28px;height:28px;border-radius:50%;background:var(--lime);color:var(--ink);border:2px solid var(--ink);display:grid;place-items:center;font-size:14px;animation:slap .35s var(--spring)}
 .locked .vote{pointer-events:none}
 .locked .vote:not(.sel){opacity:.45}
 .choices{display:flex;flex-direction:column;gap:11px}
@@ -310,8 +311,8 @@ button{cursor:pointer;border:0;background:none;touch-action:manipulation;user-se
 .song .ar{font-weight:700;margin-top:4px;animation:enter .5s .2s var(--out) both}
 .who{font-weight:800;animation:enter .4s .3s var(--out) both}
 .owners{display:flex;flex-wrap:wrap;justify-content:center;gap:10px}
-.owner{display:flex;align-items:center;gap:10px;border:var(--b);border-radius:999px;padding:6px 18px 6px 6px;font:400 21px "Dela Gothic One",sans-serif;box-shadow:4px 4px 0 var(--ink);animation:stamp .55s var(--spring) both;animation-delay:calc(.4s + var(--i) * 90ms)}
-.owner .av{background:var(--paper)!important;width:36px;height:36px;font-size:14px}
+.owner{display:flex;align-items:center;gap:10px;background:var(--paper)!important;border:var(--b);border-radius:999px;padding:6px 18px 6px 6px;font:400 21px "Dela Gothic One",sans-serif;box-shadow:4px 4px 0 var(--ink);animation:stamp .55s var(--spring) both;animation-delay:calc(.4s + var(--i) * 90ms)}
+.owner .av{width:36px;height:36px;font-size:14px}
 .rcards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;width:100%}
 .rcards img,.rcards .ph{width:100%;aspect-ratio:1;border-radius:12px;border:var(--b);object-fit:cover;background:var(--sun);animation:slap .5s var(--spring) both;animation-delay:calc(.15s + var(--i) * 60ms)}
 .board{position:relative;display:flex;flex-direction:column;gap:8px;animation:enter .45s .85s var(--out) both}
@@ -377,6 +378,6 @@ button{cursor:pointer;border:0;background:none;touch-action:manipulation;user-se
 <div class="conf" id="conf"></div>
 
 <script src="supabase.js"></script>
-<script src="app.js?v=7"></script>
+<script src="app.js?v=8"></script>
 </body>
 </html>

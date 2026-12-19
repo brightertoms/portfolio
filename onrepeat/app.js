@@ -511,7 +511,7 @@ function countUp(el, from, to, ms) {
   requestAnimationFrame(step);
 }
 function guessText(rd, x) {
-  if (x.role === 'owner') return rd.type === 'playlist' ? 'sa playlist 🤫' : 'son son 🤫';
+  if (x.role === 'owner') return rd.type === 'playlist' ? 'c\'était sa playlist 🤫' : 'il était dans sa playlist 🤫';
   const g = x.guesses || [];
   if (!g.length) return 'pas de réponse';
   if (rd.type === 'blind') return '« ' + esc(shortTitle(rd.choices?.[g[0]] ?? '?')) + ' »';
