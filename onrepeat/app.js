@@ -1070,7 +1070,8 @@ function yearChoices(y) {
 }
 function makeRound(type, s, own, pool) {
   if (type === 'cover' && s.art) {
-    const d = pickDecoys(s, pool);
+    // the decoys must come from other albums, or several answers would have the same cover
+    const d = pickDecoys(s, pool.filter((t) => t.art && t.art !== s.art));
     if (d) { const right = { t: s.title, a: s.artist }; const choices = shuffle([right, ...d.map((x) => ({ t: x.title, a: x.artist }))]); return { type: 'cover', ...s, owners: own, choices, answer: choices.indexOf(right) }; }
   }
   if (type === 'year' && s.year) { const ys = yearChoices(s.year); if (ys) return { type: 'year', ...s, owners: own, choices: ys, answer: ys.indexOf(s.year) }; }
