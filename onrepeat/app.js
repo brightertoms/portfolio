@@ -6,10 +6,10 @@ const sb = supabase.createClient(SB_URL, SB_KEY, { auth: { persistSession: false
 const COLORS = ['#ffd23f', '#ff6fb5', '#5cc8ff', '#7ef29a', '#ff8f3f', '#b79cff', '#ff5d5d', '#ffffff', '#3df5e8', '#d4ff3a', '#ffb3d9', '#9ad0ff'];
 const MODES = {
   mix: { name: 'Mix', ic: '🎲', bg: '#2ee6a8' },
-  who: { name: 'Qui écoute ?', ic: '👀', bg: '#ff5e7e' },
+  who: { name: 'Qui écoute\u00a0?', ic: '👀', bg: '#ff5e7e' },
   blind: { name: 'Blind test', ic: '⚡', bg: '#4da3ff' },
   playlist: { name: 'Playlist mystère', ic: '🕵️', bg: '#ffb547' },
-  year: { name: 'C\'est sorti quand ?', ic: '📅', bg: '#b98cff' },
+  year: { name: 'C\'est sorti quand\u00a0?', ic: '📅', bg: '#b98cff' },
 };
 const MAX_PLAYERS = 20;
 const MAX_ROUNDS = 120;
@@ -672,6 +672,9 @@ function renderPlay(fresh) {
     const RULES = { who: 'Un son joue. Trouve dans quelle playlist il est. Ça peut être plusieurs personnes.', blind: 'Un son joue. Trouve lequel c\'est parmi 4, le plus vite possible.', year: 'Un son joue. Devine l\'année où il est sorti.', playlist: '4 sons d\'une même playlist défilent. Devine à qui elle est.' };
     $('pIntro').innerHTML = `<div class="ic">${MODES[type].ic}</div><div class="k">Manche ${rd.i + 1} sur ${total}</div><h2>${MODES[type].name}</h2><p>${RULES[type]}</p>`;
     S.clip = false;
+    $('conf').innerHTML = ''; // no confetti from the last round on top of the next one
+    $('pLabel').innerHTML = type === 'year' && rd.track?.art ? `<img src="${esc(rd.track.art)}" alt="">` : '<span class="qmark">?</span>';
+    if (type === 'year' && rd.track?.art) ambient(rd.track.art);
     const body = $('pBody'); body._h = null; body.innerHTML = '';
     if (isMine(rd)) {
       const others = type === 'who' ? (rd.owners || []).filter((id) => id !== pid) : [];
@@ -679,7 +682,7 @@ function renderPlay(fresh) {
     } else if (type === 'blind') {
       body.innerHTML = `<div class="q">C'est quoi ce titre ?</div><div class="choices" id="pChoices">${rd.choices.map((c, i) => `<button class="vote choice kr enter" style="--d:${[0, 50, 90, 120][i]}ms" data-c="${i}"><span class="lt">${'ABCD'[i]}</span><span class="ct"><b>${esc(shortTitle(c.t ?? c))}</b><small>${esc(c.a || '')}</small></span></button>`).join('')}</div>`;
     } else if (type === 'year') {
-      body.innerHTML = `<div class="q">C'est sorti quand ?</div><div class="choices years" id="pChoices">${rd.choices.map((y, i) => `<button class="vote choice kr enter" style="--d:${[0, 50, 90, 120][i]}ms" data-c="${i}"><b class="yr">${esc(y)}</b></button>`).join('')}</div>`;
+      body.innerHTML = `<div class="nowsong"><b>${esc(shortTitle(rd.track?.title || ''))}</b><small>${esc(rd.track?.artist || '')}</small></div><div class="q">C'est sorti quand&nbsp;?</div><div class="choices years" id="pChoices">${rd.choices.map((y, i) => `<button class="vote choice kr enter" style="--d:${[0, 50, 90, 120][i]}ms" data-c="${i}"><b class="yr">${esc(y)}</b></button>`).join('')}</div>`;
     } else {
       body.innerHTML = `${type === 'playlist' ? '<div class="cards" id="pCards">' + [0, 1, 2, 3].map((i) => `<div class="pcard hid" data-i="${i}">?</div>`).join('') + '</div>' : ''}<div class="q">${type === 'playlist' ? 'C\'est la playlist de qui ?' : 'C\'est le son de qui ?'}</div>${type === 'who' ? '<div class="qsub">Ça peut être plusieurs personnes</div>' : ''}<div class="grid" id="pVotes"></div>${type === 'who' ? '<button class="btn main submit" id="pSend" disabled>Valider</button>' : ''}`;
     }
@@ -1085,6 +1088,7 @@ function newRound(i, q, ids) {
   const r = { i, type: t.type, phase: 'play', t0: Math.round(now() + LEAD_MS), dur: t.type === 'playlist' ? Math.max(base, 16000) : base, ids: ids.filter(here), track: { preview: t.preview } };
   if (t.type === 'who') r.owners = (t.owners || []).filter(here);
   if (isQuiz(t.type)) r.choices = t.choices;
+  if (t.type === 'year') r.track = { preview: t.preview, title: t.title, artist: t.artist, art: t.art || '' }; // the year is the question, the song can be shown
   if (t.type === 'playlist') { r.target = t.target; r.cards = t.cards; }
   return r;
 }

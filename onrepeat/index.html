@@ -106,7 +106,7 @@ button{cursor:pointer;border:0;background:none;touch-action:manipulation;user-se
 <section class="screen on" id="s-home">
   <div class="hero">
     <div class="stack" aria-hidden="true">
-      <div class="tile t1"><b>👀</b>Qui écoute ?</div>
+      <div class="tile t1"><b>👀</b>Qui écoute&nbsp;?</div>
       <div class="tile t2"><b>⚡</b>Blind test</div>
       <div class="tile t3"><b>🕵️</b>Playlist mystère</div>
     </div>
@@ -147,10 +147,10 @@ button{cursor:pointer;border:0;background:none;touch-action:manipulation;user-se
   <div class="opt"><span class="lab">Mode de jeu</span>
     <div class="modes" id="modes">
       <button class="mode on" data-v="mix" style="--m:#2ee6a8"><span class="ic">🎲</span><b>Mix</b><i>Tous les modes, mélangés</i></button>
-      <button class="mode" data-v="who" style="--m:#ff5e7e"><span class="ic">👀</span><b>Qui écoute ?</b><i>Un son joue. Il est dans la playlist de qui ?</i></button>
+      <button class="mode" data-v="who" style="--m:#ff5e7e"><span class="ic">👀</span><b>Qui écoute&nbsp;?</b><i>Un son joue. Il est dans la playlist de qui ?</i></button>
       <button class="mode" data-v="blind" style="--m:#4da3ff"><span class="ic">⚡</span><b>Blind test</b><i>Trouve le bon son parmi 4</i></button>
       <button class="mode" data-v="playlist" style="--m:#ffb547"><span class="ic">🕵️</span><b>Playlist mystère</b><i>Un medley de 4 sons. C'est la playlist de qui ?</i></button>
-      <button class="mode" data-v="year" style="--m:#b98cff"><span class="ic">📅</span><b>C'est sorti quand ?</b><i>Devine l'année de sortie du son</i></button>
+      <button class="mode" data-v="year" style="--m:#b98cff"><span class="ic">📅</span><b>C'est sorti quand&nbsp;?</b><i>Devine l'année de sortie du son</i></button>
     </div>
   </div>
   <div class="opt"><span class="lab">Manches par joueur</span><div class="seg" data-set="per"><button data-v="5">5</button><button data-v="10" class="on">10</button><button data-v="15">15</button><button data-v="20">20</button></div><p id="perHint"></p></div>
@@ -263,6 +263,10 @@ button{cursor:pointer;border:0;background:none;touch-action:manipulation;user-se
 .artin{position:absolute;inset:0;display:grid;place-items:center}
 .qmark{font-size:clamp(56px,18vw,96px);font-weight:900;color:rgba(0,0,0,.5);letter-spacing:-.05em;animation:breathe 2.4s ease-in-out infinite}
 .art.sm .qmark{font-size:54px}
+.artin img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;animation:cover .7s var(--out) both}
+.nowsong{text-align:center;display:flex;flex-direction:column;gap:2px;animation:popin .45s var(--spring) both}
+.nowsong b{font-size:21px;font-weight:800;letter-spacing:-.03em;line-height:1.15}
+.nowsong small{font-size:15px;color:var(--soft)}
 @keyframes breathe{50%{transform:scale(1.07)}}
 .rings{position:absolute;inset:0;display:grid;place-items:center;pointer-events:none}
 .rings i{position:absolute;width:40%;aspect-ratio:1;border-radius:50%;border:2px solid rgba(255,255,255,.6);opacity:0;animation:ring 2.4s ease-out infinite}
@@ -272,12 +276,12 @@ button{cursor:pointer;border:0;background:none;touch-action:manipulation;user-se
 .cd{position:absolute;inset:0;display:grid;place-items:center;font-size:120px;font-weight:200;color:#fff;letter-spacing:-.06em;pointer-events:none;z-index:5;text-shadow:0 10px 40px rgba(0,0,0,.4)}
 .cd span{animation:cd 1s var(--out) both}
 @keyframes cd{0%{opacity:0;transform:scale(1.8);filter:blur(10px)}25%{opacity:1;transform:scale(1);filter:blur(0)}80%{opacity:1}100%{opacity:0;transform:scale(.9)}}
-.intro{position:fixed;inset:0;z-index:20;display:none;flex-direction:column;align-items:center;justify-content:center;gap:12px;text-align:center;padding:30px;background:rgba(9,9,11,.6);-webkit-backdrop-filter:blur(30px);backdrop-filter:blur(30px)}
+.intro{position:fixed;inset:0;z-index:20;display:none;flex-direction:column;align-items:center;justify-content:center;gap:12px;text-align:center;padding:30px;background:radial-gradient(70% 45% at 50% 38%,color-mix(in srgb,var(--acc) 30%,#09090b),#09090b 75%)}
 .intro.on{display:flex;animation:fadein .35s var(--out)}
 .intro .ic{width:84px;height:84px;border-radius:26px;background:var(--acc);display:grid;place-items:center;font-size:42px;animation:popin .6s var(--spring) both;box-shadow:0 20px 50px color-mix(in srgb,var(--acc) 45%,transparent)}
 .intro .k{font-size:13px;font-weight:700;color:var(--soft);animation:popin .5s .05s var(--spring) both}
-.intro h2{font-size:38px;animation:popin .55s .1s var(--spring) both}
-.intro p{margin:0;font-size:17px;color:var(--soft);max-width:28ch;animation:popin .55s .18s var(--spring) both}
+.intro h2{font-size:clamp(28px,8.6vw,38px);max-width:12ch;text-wrap:balance;animation:popin .55s .1s var(--spring) both}
+.intro p{margin:0;font-size:17px;color:var(--soft);max-width:30ch;text-wrap:balance;animation:popin .55s .18s var(--spring) both}
 @keyframes fadein{from{opacity:0}}
 .scrub{width:min(64vw,250px);display:flex;flex-direction:column;gap:6px}
 .scrub .track{height:5px;border-radius:99px;background:var(--glass2);overflow:hidden}
@@ -328,7 +332,7 @@ button{cursor:pointer;border:0;background:none;touch-action:manipulation;user-se
 </style>
 <section class="screen" id="s-play">
   <div class="hud"><button class="hbtn" data-quit aria-label="Quitter la partie">✕</button><span class="chip" id="pRound">1/10</span><div class="hr"><button class="hbtn" id="pMute" aria-label="Couper le son">🔊</button><span class="chip" id="pScore">0 pt</span></div></div>
-  <div class="modetitle"><span id="pMode">Qui écoute ?</span></div>
+  <div class="modetitle"><span id="pMode">Qui écoute&nbsp;?</span></div>
   <div class="stage">
     <div class="art" id="pDisc">
       <div class="artin" id="pLabel"><span class="qmark">?</span></div>
@@ -428,6 +432,6 @@ button{cursor:pointer;border:0;background:none;touch-action:manipulation;user-se
 <div class="conf" id="conf"></div>
 
 <script src="supabase.js"></script>
-<script src="app.js?v=22"></script>
+<script src="app.js?v=23"></script>
 </body>
 </html>
