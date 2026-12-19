@@ -10,8 +10,8 @@ const MODES = {
   blind: { name: 'Blind test', ic: '⚡', bg: 'var(--sky)' },
   playlist: { name: 'Playlist mystère', ic: '🕵️', bg: 'var(--tang)' },
 };
-const REVEAL_MS = 11000;
-const LEAD_MS = 4200;
+const REVEAL_MS = 10000;
+const LEAD_MS = 6200;
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const SLOT = 'or' + ((new URLSearchParams(location.search).get('slot') || '').replace(/\W/g, '')) + ':';
@@ -27,7 +27,8 @@ const S = { screen: 'home', code: null, room: null, players: [], votes: [], isHo
 const now = () => Date.now() + S.offset;
 const color = (p) => COLORS[(p?.color ?? 0) % COLORS.length];
 const initial = (n) => esc((n || '?').trim().charAt(0).toUpperCase());
-const av = (p, cls = '') => `<span class="av ${cls}" style="background:${color(p)}">${initial(p?.name)}</span>`;
+const av = (p, cls = '') => `<span class="av ${cls}" style="background:${color(p)}">${p?.playlist?.cover ? `<img src="${esc(p.playlist.cover)}" alt="" loading="lazy">` : initial(p?.name)}</span>`;
+const online = (id) => !S.online || !S.online.size || S.online.has(id);
 const byId = (id) => S.players.find((p) => p.id === id);
 const shuffle = (a) => { for (let i = a.length - 1; i > 0; i--) { const j = Math.random() * (i + 1) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; };
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -151,7 +152,7 @@ function startAt(r) {
 }
 function onPlaying(a) {
   const r = S.room?.round;
-  if (!r || a !== decks[cur]) return;
+  if (!r || a !== decks[cur] || S.clip) return;
   const exp = (now() - r.t0) / 1000;
   if (exp > 0.3 && exp < 28 && Math.abs(a.currentTime - exp) > 0.35) { try { a.currentTime = exp; } catch { } }
 }
@@ -164,6 +165,19 @@ function onAudioError(a) {
   } else if (a === decks[cur]) toast('Cet extrait ne veut pas charger 😕');
 }
 function stopAudio() { clearTimeout(playTimer); decks.forEach((a) => a.pause()); }
+function playClip(src) {
+  if (!wantsAudio() || !src) return;
+  let idx = decks.findIndex((a) => a.dataset.src === src);
+  if (idx < 0) { idx = 1 - cur; setSrc(decks[idx], src); }
+  if (idx !== cur) { decks[cur].pause(); cur = idx; }
+  const a = decks[cur];
+  try { a.currentTime = 6; } catch { }
+  const p = a.play(); if (p) p.catch(() => { });
+}
+function ambient(url) {
+  const c = $('ambCover');
+  if (url) { c.style.backgroundImage = `url("${String(url).replace(/"/g, '')}")`; c.classList.add('on'); } else c.classList.remove('on');
+}
 $('unlockBtn').onclick = () => { $('unlock').classList.remove('on'); const r = S.room?.round; if (r) startAt(r); };
 function setMuted(m) {
   S.muted = m; store.set('muted', m ? '1' : null);
@@ -205,19 +219,23 @@ async function refreshPlayers() {
 async function refreshVotes() {
   const r = S.room?.round;
   if (!r) { S.votes = []; return; }
-  const { data } = await sb.from('votes').select('player_id,guesses,voted_at').eq('room_code', S.code).eq('round_idx', r.i);
+  const { data } = await sb.from('votes').select('player_id,guesses,voted_at,round_idx').eq('room_code', S.code).in('round_idx', [r.i, 100000 + r.i]);
   if (S.room?.round?.i !== r.i) return;
-  S.votes = data || [];
+  S.votes = (data || []).filter((v) => v.round_idx === r.i);
+  S.ready = (data || []).filter((v) => v.round_idx === 100000 + r.i);
   if (S.room?.round?.phase === 'play') renderVoted();
 }
 let plT;
 function subscribe() {
   if (S.channel) sb.removeChannel(S.channel);
-  S.channel = sb.channel('room-' + S.code + '-' + pid.slice(0, 6))
+  const ch = sb.channel('room-' + S.code, { config: { presence: { key: pid } } });
+  S.channel = ch;
+  S.online = new Set();
+  ch.on('presence', { event: 'sync' }, () => { S.online = new Set(Object.keys(ch.presenceState())); if (S.room?.status === 'lobby') renderLobby(); })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'rooms', filter: 'code=eq.' + S.code }, (p) => { if (p.new && p.new.code) { S.room = p.new; onRoom(); } })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'players', filter: 'room_code=eq.' + S.code }, () => { clearTimeout(plT); plT = setTimeout(refreshPlayers, 120); })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'votes', filter: 'room_code=eq.' + S.code }, () => refreshVotes())
-    .subscribe();
+    .subscribe((st) => { if (st === 'SUBSCRIBED') ch.track({ at: Date.now() }); });
   clearInterval(S.poll);
   S.poll = setInterval(() => { if (!S.code) return; refreshRoom(); refreshPlayers(); if (S.room?.status === 'playing') refreshVotes(); }, 2500);
 }
@@ -235,6 +253,7 @@ function exitRoom() {
   clearInterval(S.poll);
   stopAudio(); keepAwake(false);
   Object.assign(S, { code: null, room: null, players: [], votes: [], channel: null, isHost: false, lastKey: '', mineKey: null });
+  ambient(null);
   store.set('room', null);
   setMode('home');
   show('home');
@@ -383,17 +402,18 @@ function onRoom() {
 }
 function render() {
   const r = S.room; if (!r || !S.code) return;
-  if (r.status === 'lobby') { stopAudio(); setMode('home'); Object.assign(S, { lastKey: '', myVotes: {}, endKey: '', revealDrawn: null }); renderLobby(); show('lobby'); return; }
+  if (r.status === 'lobby') { stopAudio(); setMode('home'); ambient(null); Object.assign(S, { lastKey: '', myVotes: {}, endKey: '', revealDrawn: null, revealingFor: null, advancingFor: null }); renderLobby(); show('lobby'); return; }
   if (r.status === 'preparing') { setMode('home'); renderLoad(); show('load'); return; }
   keepAwake(true);
-  if (r.status === 'ended') { setMode('home'); renderEnd(); return; }
+  if (r.status === 'ended') { setMode('home'); ambient(null); renderEnd(); return; }
   const rd = r.round; if (!rd) return;
   setMode(rd.type || 'who');
   const key = rd.i + '-' + rd.phase;
   if (key !== S.lastKey) {
     S.lastKey = key;
-    if (rd.phase === 'play') { Object.assign(S, { revealing: false, advancing: false, votes: [], lastCd: null, hurry: false, cardsShown: -1 }); loadTrack(rd); refreshVotes(); renderPlay(true); show('play'); }
-    else { renderReveal(); show('reveal'); }
+    S.ready = [];
+    if (rd.phase === 'play') { Object.assign(S, { votes: [], lastCd: null, hurry: false, cardsShown: -1 }); loadTrack(rd); refreshVotes(); renderPlay(true); show('play'); }
+    else { renderReveal(); show('reveal'); refreshVotes(); }
   } else if (rd.phase === 'play') renderPlay(false);
   else renderReveal();
 }
@@ -435,7 +455,7 @@ function renderLoad() {
 }
 
 // who may answer this round
-const voterIds = (rd) => S.players.map((p) => p.id).filter((id) => (rd.type === 'who' ? !(rd.owners || []).includes(id) : rd.type === 'playlist' ? id !== rd.target : true));
+const voterIds = (rd) => S.players.map((p) => p.id).filter(online).filter((id) => (rd.type === 'who' ? !(rd.owners || []).includes(id) : rd.type === 'playlist' ? id !== rd.target : true));
 const isMine = (rd) => (rd.type === 'who' && (rd.owners || []).includes(pid)) || (rd.type === 'playlist' && rd.target === pid);
 
 function renderPlay(fresh) {
@@ -449,13 +469,16 @@ function renderPlay(fresh) {
     const mt = $('pMode'); mt.style.animation = 'none'; void mt.offsetWidth; mt.style.animation = '';
     $('pDisc').classList.remove('hurry'); $('pCd').innerHTML = '';
     $('pDisc').classList.toggle('sm', type !== 'who');
-    $('pLabel').style.background = type === 'blind' ? 'var(--sun)' : type === 'playlist' ? 'var(--sky)' : 'var(--lime)';
+    ambient(null);
+    const RULES = { who: 'Un son joue. Trouve dans quelle playlist il est. Ça peut être plusieurs personnes.', blind: 'Un son joue. Trouve lequel c\'est parmi 4, le plus vite possible.', playlist: '4 sons d\'une même playlist défilent. Devine à qui elle est.' };
+    $('pIntro').innerHTML = `<div class="ic">${MODES[type].ic}</div><div class="k">Manche ${rd.i + 1} sur ${total}</div><h2>${MODES[type].name}</h2><p>${RULES[type]}</p>`;
+    S.clip = false;
     const body = $('pBody'); body._h = null; body.innerHTML = '';
     if (isMine(rd)) {
       const others = type === 'who' ? (rd.owners || []).filter((id) => id !== pid) : [];
-      body.innerHTML = `<div class="card mine-round"><div style="font-size:40px">🤫</div><div class="big">${type === 'playlist' ? 'C\'est ta playlist !' : 'C\'est ton son !'}</div><div style="font-weight:700">${others.length ? `${names(others)} l'a aussi. ` : ''}Fais genre de rien, les autres cherchent…</div></div>`;
+      body.innerHTML = `<div class="card mine-round"><div style="font-size:40px">🤫</div><div class="big2">${type === 'playlist' ? 'C\'est ta playlist !' : 'C\'est ton son !'}</div><div style="font-weight:700">${others.length ? `${names(others)} l'a aussi. ` : ''}Fais genre de rien, les autres cherchent…</div></div>`;
     } else if (type === 'blind') {
-      body.innerHTML = `<div class="q">C'est quoi ce titre ?</div><div class="choices" id="pChoices">${rd.choices.map((c, i) => `<button class="vote choice kr enter" style="--d:${[0, 50, 90, 120][i]}ms" data-c="${i}"><span class="lt">${'ABCD'[i]}</span><span>${esc(shortTitle(c))}</span></button>`).join('')}</div>`;
+      body.innerHTML = `<div class="q">C'est quoi ce titre ?</div><div class="choices" id="pChoices">${rd.choices.map((c, i) => `<button class="vote choice kr enter" style="--d:${[0, 50, 90, 120][i]}ms" data-c="${i}"><span class="lt">${'ABCD'[i]}</span><span class="ct"><b>${esc(shortTitle(c.t ?? c))}</b><small>${esc(c.a || '')}</small></span></button>`).join('')}</div>`;
     } else {
       body.innerHTML = `${type === 'playlist' ? '<div class="cards" id="pCards">' + [0, 1, 2, 3].map((i) => `<div class="pcard hid" data-i="${i}">?</div>`).join('') + '</div>' : ''}<div class="q">${type === 'playlist' ? 'C\'est la playlist de qui ?' : 'C\'est le son de qui ?'}</div>${type === 'who' ? '<div class="qsub">Ça peut être plusieurs personnes</div>' : ''}<div class="grid" id="pVotes"></div>${type === 'who' ? '<button class="btn main submit" id="pSend" disabled>Valider</button>' : ''}`;
     }
@@ -474,11 +497,16 @@ function renderPlay(fresh) {
   $('pNote').textContent = (S.room.settings?.audio === 'host' && !S.isHost) ? '🔊 Le son joue sur le téléphone de l\'hôte' : '';
   renderVoted();
 }
+// the owner of the song also "votes" at a random moment, so the dots never give the answer away
+function fakeDone(rd, id) { let h = 7; for (const c of id + ':' + rd.i) h = (h * 31 + c.charCodeAt(0)) | 0; return now() > rd.t0 + 1800 + (Math.abs(h) % 5000); }
 function renderVoted() {
-  const rd = S.room?.round; if (!rd) return;
+  const rd = S.room?.round; if (!rd || rd.phase !== 'play') return;
   const done = new Set(S.votes.map((v) => v.player_id));
-  const vs = voterIds(rd).map(byId).filter(Boolean);
-  keyed($('pVoted'), vs, (p) => p.id, (p) => av(p, done.has(p.id) ? 'y' : ''));
+  const hidden = rd.type === 'who' ? (rd.owners || []) : rd.type === 'playlist' ? [rd.target] : [];
+  const vs = voterIds(rd);
+  const allReal = vs.length > 0 && vs.every((id) => done.has(id));
+  const list = S.players.filter((p) => online(p.id));
+  keyed($('pVoted'), list, (p) => p.id, (p) => av(p, done.has(p.id) || (hidden.includes(p.id) && (allReal || fakeDone(rd, p.id))) ? 'y' : ''));
 }
 async function sendVote(rd, sel) {
   const mv = S.myVotes[rd.i];
@@ -514,7 +542,7 @@ function guessText(rd, x) {
   if (x.role === 'owner') return rd.type === 'playlist' ? 'c\'était sa playlist 🤫' : 'il était dans sa playlist 🤫';
   const g = x.guesses || [];
   if (!g.length) return 'pas de réponse';
-  if (rd.type === 'blind') return '« ' + esc(shortTitle(rd.choices?.[g[0]] ?? '?')) + ' »';
+  if (rd.type === 'blind') { const c = rd.choices?.[g[0]]; return '« ' + esc(shortTitle(c?.t ?? c ?? '?')) + ' »'; }
   return 'a dit ' + names(g);
 }
 function renderReveal() {
@@ -531,6 +559,7 @@ function renderReveal() {
     $('rDisc').style.display = pl ? 'none' : '';
     $('rCards').style.display = pl ? '' : 'none';
     if (pl) $('rCards').innerHTML = (rd.cards || []).map((c, i) => c.art ? `<img src="${esc(c.art)}" alt="" style="--i:${i}">` : `<span class="ph" style="--i:${i}"></span>`).join('');
+    ambient(pl ? rd.cards?.[0]?.art : rd.track?.art);
     $('rLabel').innerHTML = rd.track?.art ? `<img src="${esc(rd.track.art)}" alt="">` : 'ON<br>REPEAT';
     $('rTitle').textContent = pl ? '' : shortTitle(rd.track?.title); $('rArtist').textContent = pl ? '' : (rd.track?.artist || '');
     $('rWho').textContent = pl ? 'C\'était la playlist de' : type === 'blind' ? 'Le son de' : 'C\'était dans la playlist de';
@@ -550,7 +579,7 @@ function renderReveal() {
     const rows = res.map((x) => ({ ...x, p: byId(x.id), before: (x.total ?? 0) - x.gain })).filter((x) => x.p);
     const before = rows.slice().sort((a, b) => b.before - a.before);
     const box = $('rRes');
-    box.innerHTML = before.map((x, i) => `<div class="ritem ${x.id === pid ? 'me' : ''}" data-id="${x.id}"><span class="rk">${i + 1}</span>${av(x.p)}<div><div>${esc(x.p.name)}</div><div class="g">${guessText(rd, x)}</div></div><span class="gain ${x.gain ? 'good' : 'zero'}" style="--i:${i}">${x.gain ? '+' + x.gain : '0'}</span><span class="tot">${x.before}</span></div>`).join('');
+    box.innerHTML = before.map((x, i) => `<div class="ritem ${x.id === pid ? 'me' : ''}" data-id="${x.id}"><span class="rk">${i + 1}</span>${av(x.p)}<div><div class="nm">${esc(x.p.name)}</div><div class="g">${guessText(rd, x)}</div></div><span class="gain ${x.gain ? 'good' : 'zero'}" style="--i:${i}">${x.gain ? '+' + x.gain : '0'}</span><span class="tot">${x.before}</span></div>`).join('');
     const ri = rd.i;
     setTimeout(() => {
       if (S.revealDrawn !== ri) return;
@@ -569,9 +598,7 @@ function renderReveal() {
     }, 2150);
   }
   const last = rd.i + 1 >= total;
-  if (S.isHost) {
-    if (!$('nextBtn')) { $('rFoot').innerHTML = `<div class="nextbar"><i id="nextBar"></i></div><button class="btn main" id="nextBtn" style="width:100%"></button>`; $('nextBtn').onclick = advance; }
-  } else if (!$('rWait')) $('rFoot').innerHTML = `<div class="nextbar"><i id="nextBar"></i></div><div class="wait" id="rWait"></div>`;
+  if (!$('nextBtn')) { $('rFoot').innerHTML = `<div class="nextbar"><i id="nextBar"></i></div><button class="btn main" id="nextBtn" style="width:100%"></button><div class="wait small" id="rReady" style="padding-top:8px"></div>`; $('nextBtn').onclick = sendReady; }
   updateRevealFoot(last);
 }
 function updateRevealFoot(last) {
@@ -579,8 +606,23 @@ function updateRevealFoot(last) {
   const left = Math.max(0, rd.next - now());
   const s = Math.ceil(left / 1000);
   if ($('nextBar')) $('nextBar').style.transform = `scaleX(${Math.min(1, left / REVEAL_MS)})`;
-  if ($('nextBtn')) $('nextBtn').textContent = last ? `Voir le classement (${s})` : `Manche suivante (${s})`;
-  if ($('rWait')) $('rWait').textContent = last ? `Classement final dans ${s} s` : `Manche suivante dans ${s} s`;
+  const ready = new Set((S.ready || []).map((v) => v.player_id));
+  const on = S.players.filter((p) => online(p.id));
+  const me = ready.has(pid);
+  const b = $('nextBtn');
+  if (b) {
+    const txt = me ? `Prêt ✓ · on attend les autres` : last ? `Voir le classement (${s})` : `Je suis prêt (${s})`;
+    if (b.textContent !== txt) b.textContent = txt;
+    b.disabled = me;
+  }
+  const rr = $('rReady'); if (rr) { const n = on.filter((p) => ready.has(p.id)).length; const tx = n ? `${n}/${on.length} prêts` : 'Tout le monde prêt = on passe direct'; if (rr.textContent !== tx) rr.textContent = tx; }
+}
+async function sendReady() {
+  const rd = S.room?.round; if (!rd || rd.phase !== 'reveal') return;
+  if ((S.ready || []).some((v) => v.player_id === pid)) return;
+  S.ready = [...(S.ready || []), { player_id: pid }]; buzz(10); sfx('pop'); updateRevealFoot(rd.i + 1 >= S.room.queue_len);
+  await sb.from('votes').upsert({ room_code: S.code, round_idx: 100000 + rd.i, player_id: pid, guesses: ['ready'], voted_at: new Date(now()).toISOString() });
+  refreshVotes();
 }
 
 function renderEnd() {
@@ -633,12 +675,21 @@ function tick() {
       }
       const left = rd.t0 + rd.dur - t;
       const frac = pre > 0 ? 1 : Math.max(0, left / rd.dur);
-      $('pRing').style.strokeDashoffset = String(100 - frac * 100);
+      $('pRing').style.transform = `scaleX(${frac})`;
+      const el = Math.max(0, Math.min(rd.dur, -pre)) / 1000; const rem = rd.dur / 1000 - el;
+      const fmt = (x) => `${Math.floor(x / 60)}:${String(Math.floor(x % 60)).padStart(2, '0')}`;
+      const t1 = fmt(el), t2 = '-' + fmt(Math.ceil(rem));
+      if ($('pT1').textContent !== t1) $('pT1').textContent = t1;
+      if ($('pT2').textContent !== t2) $('pT2').textContent = t2;
+      $('pIntro').classList.toggle('on', pre > 3200);
       $('pVinyl').classList.toggle('paused', pre > 0);
       const hurry = pre <= 0 && left < 5000 && left > 0;
       if (hurry !== S.hurry) { S.hurry = hurry; $('pDisc').classList.toggle('hurry', hurry); }
       const a = decks[cur];
       $('pEq').classList.toggle('off', pre > 0 || (wantsAudio() && (a.paused || S.muted)));
+      if (!S.lastDots || t - S.lastDots > 300) { S.lastDots = t; renderVoted(); }
+      const mv = S.myVotes[rd.i];
+      if (rd.type === 'who' && mv && !mv.sent && mv.sel.length && left < 900 && left > 0 && !isMine(rd)) sendVote(rd, mv.sel.slice());
       if (rd.type === 'playlist' && $('pCards')) {
         const shown = pre > 0 ? 0 : Math.min(4, 1 + Math.floor(-pre / (rd.dur * 0.2)));
         if (shown !== S.cardsShown) {
@@ -647,9 +698,12 @@ function tick() {
             const i = +el.dataset.i; const c = rd.cards?.[i];
             if (i < shown && c && el.classList.contains('hid')) {
               el.className = 'pcard in';
+              if (i > 0 && i === shown - 1) { playClip(c.preview); S.clip = true; }
+              const nx = rd.cards?.[i + 1]; if (nx) preload(nx.preview);
               el.innerHTML = `${c.art ? `<img src="${esc(c.art)}" alt="">` : '<span class="ph"></span>'}<div><div class="t">${esc(shortTitle(c.title))}</div><div class="a">${esc(c.artist)}</div></div>`;
               sfx('card');
             }
+            el.classList.toggle('now', i === shown - 1 && !el.classList.contains('hid'));
           });
         }
       }
@@ -721,9 +775,9 @@ async function startGame() {
     const decoys = (s) => {
       const ma = mainArtist(s.artist); const ct = cleanTitle(s.title);
       const cands = shuffle(allTracks.filter((t) => cleanTitle(t.title) !== ct));
-      const same = cands.filter((t) => mainArtist(t.artist) === ma);
+      const same = cands.filter((t) => mainArtist(t.artist) === ma).slice(0, 2);
       const pick = []; const seenT = new Set([ct]);
-      for (const t of [...same, ...cands]) { const c = cleanTitle(t.title); if (seenT.has(c)) continue; seenT.add(c); pick.push(t.title); if (pick.length === 3) break; }
+      for (const t of [...same, ...cands]) { const c = cleanTitle(t.title); if (seenT.has(c)) continue; seenT.add(c); pick.push(t); if (pick.length === 3) break; }
       return pick;
     };
     const groups = plans.map((plan, gi) => {
@@ -732,15 +786,16 @@ async function startGame() {
         if (type === 'playlist') {
           if (list.length < 4) continue;
           const cards = list.splice(0, 4);
-          rounds.push({ type, target: plan.p.id, preview: cards[0].preview, cards: cards.map(({ title, artist, art }) => ({ title, artist, art })), keys: cards.map((c) => c.k), by: plan.p.id });
+          rounds.push({ type, target: plan.p.id, preview: cards[0].preview, cards: cards.map(({ title, artist, art, preview }) => ({ title, artist, art, preview })), keys: cards.map((c) => c.k), by: plan.p.id });
         } else {
           const s = list.shift(); if (!s) continue;
           const own = [...owners.get(s.k)];
           if (type === 'blind') {
             const d = decoys(s);
             if (d.length < 3) { rounds.push({ type: 'who', ...s, owners: own, keys: [s.k], by: plan.p.id }); continue; }
-            const choices = shuffle([s.title, ...d]);
-            rounds.push({ type, ...s, owners: own, choices, answer: choices.indexOf(s.title), keys: [s.k], by: plan.p.id });
+            const right = { t: s.title, a: s.artist };
+            const choices = shuffle([right, ...d.map((x) => ({ t: x.title, a: x.artist }))]);
+            rounds.push({ type, ...s, owners: own, choices, answer: choices.indexOf(right), keys: [s.k], by: plan.p.id });
           } else rounds.push({ type: 'who', ...s, owners: own, keys: [s.k], by: plan.p.id });
         }
       }
@@ -774,45 +829,55 @@ function newRound(i, q, ids) {
   if (t.type === 'playlist') { r.target = t.target; r.cards = t.cards; }
   return r;
 }
-async function reveal() {
-  if (S.revealing) return; S.revealing = true;
-  const rd = S.room.round;
-  const item = S.room.queue[rd.i];
-  const { data: votes } = await sb.from('votes').select('player_id,guesses,voted_at').eq('room_code', S.code).eq('round_idx', rd.i);
-  const { data: ps } = await sb.from('players').select('id,score').eq('room_code', S.code);
-  const vOf = (id) => (votes || []).find((x) => x.player_id === id);
-  const speed = (v) => v ? Math.max(0, Math.min(1, 1 - (Date.parse(v.voted_at) - rd.t0) / rd.dur)) : 0;
-  const owners = rd.type === 'playlist' ? [item.target] : (item.owners || []);
-  const voters = ps.filter((p) => rd.type === 'blind' || !owners.includes(p.id));
-  const results = ps.map((p) => {
-    const v = vOf(p.id); const g = v?.guesses || [];
-    let gain = 0; let role = 'voter'; let ok = false;
-    if (rd.type === 'blind') {
-      ok = g.length && g[0] === item.answer;
-      gain = ok ? 100 + Math.round(50 * speed(v)) : 0;
-    } else if (owners.includes(p.id)) {
-      role = 'owner';
-      const fooled = voters.filter((o) => { const og = vOf(o.id)?.guesses; return og && og.length && !og.includes(p.id); }).length;
-      gain = 25 * fooled;
-    } else if (rd.type === 'playlist') {
-      ok = g[0] === item.target;
-      gain = ok ? 100 + Math.round(60 * speed(v)) : 0;
-    } else {
-      const right = g.filter((x) => owners.includes(x)).length; const wrong = g.length - right;
-      ok = right === owners.length && wrong === 0;
-      gain = Math.max(0, 100 * right - 60 * wrong + (ok ? Math.round(50 * speed(v)) : 0));
-    }
-    return { id: p.id, guesses: g, gain, total: p.score + gain, role, ok: !!ok };
-  });
-  await Promise.all(results.map((x) => sb.from('players').update({ score: x.total, last_gain: x.gain }).eq('id', x.id)));
-  const track = { preview: item.preview, title: item.title, artist: item.artist, art: item.art };
-  await sb.from('rooms').update({ round: { ...rd, phase: 'reveal', owners: rd.type === 'playlist' ? undefined : owners, target: item.target, answer: item.answer, track, results, next: Math.round(now() + REVEAL_MS) } }).eq('code', S.code);
+async function reveal(i) {
+  if (S.revealingFor === i) return; S.revealingFor = i;
+  try {
+    const rd = S.room.round; if (rd.i !== i || rd.phase !== 'play') return;
+    const item = S.room.queue[rd.i];
+    const { data: votes } = await sb.from('votes').select('player_id,guesses,voted_at').eq('room_code', S.code).eq('round_idx', rd.i);
+    const { data: ps } = await sb.from('players').select('id,score').eq('room_code', S.code);
+    const vOf = (id) => (votes || []).find((x) => x.player_id === id);
+    const speed = (v) => v ? Math.max(0, Math.min(1, 1 - (Date.parse(v.voted_at) - rd.t0) / rd.dur)) : 0;
+    const owners = rd.type === 'playlist' ? [item.target] : (item.owners || []);
+    const voters = ps.filter((p) => rd.type === 'blind' || !owners.includes(p.id));
+    const results = ps.map((p) => {
+      const v = vOf(p.id); const g = v?.guesses || [];
+      let gain = 0; let role = 'voter'; let ok = false;
+      if (rd.type === 'blind') {
+        ok = g.length && g[0] === item.answer;
+        gain = ok ? 100 + Math.round(50 * speed(v)) : 0;
+      } else if (owners.includes(p.id)) {
+        role = 'owner';
+        const fooled = voters.filter((o) => { const og = vOf(o.id)?.guesses; return og && og.length && !og.includes(p.id); }).length;
+        gain = 25 * fooled;
+      } else if (rd.type === 'playlist') {
+        ok = g[0] === item.target;
+        gain = ok ? 100 + Math.round(60 * speed(v)) : 0;
+      } else {
+        const right = g.filter((x) => owners.includes(x)).length; const wrong = g.length - right;
+        ok = right === owners.length && wrong === 0;
+        gain = Math.max(0, 100 * right - 60 * wrong + (ok ? Math.round(50 * speed(v)) : 0));
+      }
+      return { id: p.id, guesses: g, gain, total: p.score + gain, role, ok: !!ok };
+    });
+    const track = { preview: item.preview, title: item.title, artist: item.artist, art: item.art };
+    const nr = { ...rd, phase: 'reveal', target: item.target, answer: item.answer, track, results, shown: Math.round(now()), next: Math.round(now() + REVEAL_MS) };
+    if (rd.type !== 'playlist') nr.owners = owners;
+    // only one phone can switch the round: the update only matches while the round is still 'play'
+    const { data, error } = await sb.from('rooms').update({ round: nr }).eq('code', S.code).eq('round->>i', String(i)).eq('round->>phase', 'play').select('code');
+    if (error) throw error;
+    if (!data?.length) return;
+    await Promise.all(results.map((x) => sb.from('players').update({ score: x.total, last_gain: x.gain }).eq('id', x.id)));
+  } catch (e) { console.error(e); S.revealingFor = null; }
 }
-async function advance() {
-  if (S.advancing || !S.isHost) return; S.advancing = true;
-  const r = S.room; const rd = r.round;
-  if (rd.i + 1 >= r.queue_len) await sb.from('rooms').update({ status: 'ended' }).eq('code', S.code);
-  else await sb.from('rooms').update({ round: newRound(rd.i + 1, r.queue, rd.ids) }).eq('code', S.code);
+async function advance(i) {
+  if (S.advancingFor === i) return; S.advancingFor = i;
+  try {
+    const r = S.room; const rd = r.round; if (rd.i !== i || rd.phase !== 'reveal') return;
+    const patch = rd.i + 1 >= r.queue_len ? { status: 'ended' } : { round: newRound(rd.i + 1, r.queue, rd.ids) };
+    const { error } = await sb.from('rooms').update(patch).eq('code', S.code).eq('round->>i', String(i)).eq('round->>phase', 'reveal');
+    if (error) throw error;
+  } catch (e) { console.error(e); S.advancingFor = null; }
 }
 async function replay() {
   const b = $('again'); busy(b, true, '<span class="spinner"></span>');
@@ -820,17 +885,29 @@ async function replay() {
   await sb.from('players').update({ score: 0, last_gain: 0 }).eq('room_code', S.code);
   await sb.from('rooms').update({ status: 'lobby', round: null, queue: null, queue_len: 0 }).eq('code', S.code);
 }
+// every phone runs the game clock; the host acts first, the others take over if the host's phone sleeps
+function rankHere() {
+  const on = S.players.map((p) => p.id).filter(online);
+  const order = [S.room.host_id, ...on.filter((x) => x !== S.room.host_id).sort()].filter((x) => online(x));
+  const k = order.indexOf(pid); return k < 0 ? 9 : k;
+}
 setInterval(() => {
   const r = S.room;
-  if (!S.isHost || r?.status !== 'playing' || !r.round) return;
+  if (!S.code || r?.status !== 'playing' || !r.round) return;
   const rd = r.round; const t = now();
-  if (rd.phase === 'play' && !S.revealing) {
+  const k = rankHere(); const grace = k === 0 ? 0 : 1500 + k * 700;
+  if (rd.phase === 'play') {
     const done = new Set(S.votes.map((v) => v.player_id));
     const vs = voterIds(rd);
     const all = vs.length > 0 && vs.every((id) => done.has(id));
-    if (t > rd.t0 + rd.dur || (all && t > rd.t0 + 1200)) reveal();
-  } else if (rd.phase === 'reveal' && t > rd.next) advance();
-}, 300);
+    if (t > rd.t0 + rd.dur + 300 + grace || (all && t > rd.t0 + 800 + grace)) reveal(rd.i);
+  } else if (rd.phase === 'reveal') {
+    const ready = new Set((S.ready || []).map((v) => v.player_id));
+    const on = S.players.map((p) => p.id).filter(online);
+    const allReady = on.length > 0 && on.every((id) => ready.has(id));
+    if (t > rd.next + grace || (allReady && t > (rd.shown || 0) + 1500 + grace)) advance(rd.i);
+  }
+}, 250);
 
 // ================= boot =================
 const qs = new URLSearchParams(location.search).get('code');
