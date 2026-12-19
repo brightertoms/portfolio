@@ -1164,12 +1164,16 @@ setInterval(() => {
   if (r.status === 'preparing') {
     const p0 = r.round?.prep || 0;
     const limit = S.isHost && !S.preparingHere ? 8000 : 90000; // the phone preparing the songs was closed
-    if (p0 && t > p0 + limit + grace && S.code) sb.from('rooms').update({ status: 'lobby', round: null }).eq('code', S.code).eq('status', 'preparing');
+    if (p0 && t > p0 + limit + grace && S.code && t > (S.fixAt || 0)) { S.fixAt = t + 3000; sb.from('rooms').update({ status: 'lobby', round: null }).eq('code', S.code).eq('status', 'preparing').then(() => refreshRoom()); }
     return;
   }
   if (r.status !== 'playing' || !r.round) return;
   const rd = r.round;
-  if (S.players.length < 2 && byId(pid) && t > (rd.t0 || 0) - LEAD_MS + 2000 + grace) { sb.from('rooms').update({ status: 'ended' }).eq('code', S.code).eq('status', 'playing'); return; }
+  // alone in the game: it ends (the request is only sent once it is awaited, hence the .then)
+  if (S.players.length < 2 && byId(pid) && t > (rd.t0 || 0) - LEAD_MS + 2000 + grace) {
+    if (t > (S.fixAt || 0)) { S.fixAt = t + 3000; sb.from('rooms').update({ status: 'ended' }).eq('code', S.code).eq('status', 'playing').then(() => refreshRoom()); }
+    return;
+  }
   if (rd.phase === 'play') {
     const done = new Set(S.votes.map((v) => v.player_id));
     const vs = voterIds(rd);
