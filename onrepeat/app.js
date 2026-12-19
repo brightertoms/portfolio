@@ -1,9 +1,17 @@
 {
-// ---------- setup ----------
+// ================= setup =================
 const SB_URL = 'https://knutedfphxyyeveiqmha.supabase.co';
 const SB_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtudXRlZGZwaHh5eWV2ZWlxbWhhIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTc2NzM2MzAsImV4cCI6MjExMzI0OTYzMH0.lOceQNrv6Ot8LYLIkbdyUNB8CJsJ588bC_QIjmRiCBg';
 const sb = supabase.createClient(SB_URL, SB_KEY, { auth: { persistSession: false } });
-const COLORS = ['#e6ff3b', '#ff5fa2', '#ff9a3c', '#3de0ff', '#7dff8a', '#ffd84d', '#c9a7ff', '#ff6b6b', '#9ef0ff', '#ffffff', '#ffb3d1', '#b6ff5c'];
+const COLORS = ['#ffd23f', '#ff6fb5', '#5cc8ff', '#7ef29a', '#ff8f3f', '#b79cff', '#ff5d5d', '#ffffff', '#3df5e8', '#d4ff3a', '#ffb3d9', '#9ad0ff'];
+const MODES = {
+  mix: { name: 'Mix', ic: '🎲', bg: 'var(--lime)' },
+  who: { name: 'Qui écoute ?', ic: '👀', bg: 'var(--pink)' },
+  blind: { name: 'Blind test', ic: '⚡', bg: 'var(--sky)' },
+  playlist: { name: 'Playlist mystère', ic: '🕵️', bg: 'var(--tang)' },
+};
+const REVEAL_MS = 11000;
+const LEAD_MS = 4200;
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const SLOT = 'or' + ((new URLSearchParams(location.search).get('slot') || '').replace(/\W/g, '')) + ':';
@@ -15,33 +23,61 @@ const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xx
 let pid = store.get('pid');
 if (!pid) { pid = uuid(); store.set('pid', pid); }
 
-const S = { screen: 'home', code: null, room: null, players: [], votes: [], isHost: false, offset: 0, channel: null, poll: null, lastKey: '', myVotes: {}, revealing: false, advancing: false, mineKey: '' };
+const S = { screen: 'home', code: null, room: null, players: [], votes: [], isHost: false, offset: 0, channel: null, poll: null, lastKey: '', myVotes: {}, revealing: false, advancing: false, mineKey: null, muted: store.get('muted') === '1' };
 const now = () => Date.now() + S.offset;
 const color = (p) => COLORS[(p?.color ?? 0) % COLORS.length];
 const initial = (n) => esc((n || '?').trim().charAt(0).toUpperCase());
 const av = (p, cls = '') => `<span class="av ${cls}" style="background:${color(p)}">${initial(p?.name)}</span>`;
 const byId = (id) => S.players.find((p) => p.id === id);
 const shuffle = (a) => { for (let i = a.length - 1; i > 0; i--) { const j = Math.random() * (i + 1) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; };
-const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s*[\(\[].*?[\)\]]/g, '').replace(/\s-\s.*$/, '').replace(/[^a-z0-9]+/g, '');
-const songKey = (t) => norm(t.title) + '|' + norm(String(t.artist).split(/,|&| feat\.?| x /i)[0]);
+const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const names = (ids) => ids.map((id) => byId(id)?.name).filter(Boolean).map(esc).join(', ');
+
+// Same song = same title + same main artist, whatever the album or version.
+const cleanTitle = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  .replace(/\s*[\(\[][^\)\]]*[\)\]]/g, ' ')
+  .replace(/\s[-–—]\s.*$/, '')
+  .replace(/\s(feat\.?|ft\.?|featuring|with)\s.*$/, '')
+  .replace(/&/g, 'and').replace(/[^a-z0-9]+/g, '');
+const mainArtist = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  .split(/,|&|\s(?:feat\.?|ft\.?|featuring|x|×|and|et|with)\s/)[0].replace(/[^a-z0-9]+/g, '');
+const songKey = (t) => cleanTitle(t.title) + '|' + mainArtist(t.artist);
+const shortTitle = (s) => String(s || '').replace(/\s*[\(\[](feat|ft|with|from)[^\)\]]*[\)\]]/gi, '').trim();
 
 const setHTML = (el, h) => { if (el._h !== h) { el.innerHTML = h; el._h = h; } };
+function keyed(box, items, key, html, onEnter) {
+  const seen = new Set();
+  items.forEach((it, i) => {
+    const k = key(it); seen.add(k);
+    let el = box.querySelector(`:scope > [data-k="${k}"]`);
+    if (!el) { el = document.createElement('div'); el.className = 'kr enter'; el.dataset.k = k; if (onEnter) onEnter(el, i); }
+    const h = html(it, i);
+    if (el._h !== h) { el.innerHTML = h; el._h = h; }
+    if (box.children[i] !== el) box.insertBefore(el, box.children[i] || null);
+  });
+  [...box.children].forEach((c) => { if (!seen.has(c.dataset.k)) c.remove(); });
+}
+const stagger = (el, i) => el.style.setProperty('--d', Math.round(Math.min(260, 300 * (1 - Math.pow(0.82, i)))) + 'ms');
+
 function show(name) {
+  if (S.screen === name) return;
   document.querySelectorAll('.screen').forEach((s) => s.classList.toggle('on', s.id === 's-' + name));
   S.screen = name;
   window.scrollTo(0, 0);
 }
+function setMode(m) { if (document.body.dataset.mode !== m) document.body.dataset.mode = m; }
 let toastT;
 function toast(msg) {
   const t = $('toast'); t.textContent = msg; t.classList.add('on');
   clearTimeout(toastT); toastT = setTimeout(() => t.classList.remove('on'), 2600);
 }
-function setErr(id, msg) { const e = $(id); e.textContent = msg || ''; e.classList.toggle('on', !!msg); }
+function setErr(id, msg) { const e = $(id); if (!e) return; e.classList.remove('on'); void e.offsetWidth; e.textContent = msg || ''; e.classList.toggle('on', !!msg); }
+const buzz = (ms) => { try { navigator.vibrate && navigator.vibrate(ms); } catch { } };
 
-// ---------- clock ----------
+// ================= clock =================
 async function syncClock() {
   let best = null;
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 5; i++) {
     const a = Date.now();
     const { data, error } = await sb.rpc('server_now');
     const b = Date.now();
@@ -51,66 +87,126 @@ async function syncClock() {
   if (best) S.offset = best.off;
 }
 
-// ---------- audio ----------
-const audio = new Audio();
-audio.preload = 'auto';
-audio.setAttribute('playsinline', '');
+// ================= sound effects =================
+let ac = null;
+function sfx(type) {
+  if (S.muted || !ac) return;
+  try {
+    if (ac.state === 'suspended') ac.resume();
+    const seq = { tick: [[760, .07]], pop: [[620, .05], [930, .06]], good: [[660, .09], [880, .09], [1320, .22]], bad: [[300, .12], [220, .26]], win: [[523, .12], [659, .12], [784, .12], [1047, .4]], card: [[990, .05]] }[type];
+    let t = ac.currentTime + .01;
+    for (const [f, l] of seq) {
+      const o = ac.createOscillator(); const g = ac.createGain();
+      o.type = type === 'bad' ? 'square' : 'triangle'; o.frequency.value = f;
+      g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(type === 'bad' ? .05 : .13, t + .012); g.gain.exponentialRampToValueAtTime(.0001, t + l);
+      o.connect(g).connect(ac.destination); o.start(t); o.stop(t + l + .03); t += l * .85;
+    }
+  } catch { }
+}
+
+// ================= music =================
+// two decks: one plays the current song, the other preloads the next one
+const decks = [new Audio(), new Audio()];
+decks.forEach((a) => { a.preload = 'auto'; a.setAttribute('playsinline', ''); a.muted = S.muted; a.addEventListener('error', () => onAudioError(a)); a.addEventListener('playing', () => onPlaying(a)); });
+let cur = 0;
 const SILENT = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=';
 let unlocked = false;
 let playTimer = null;
 function unlock() {
+  if (!ac) { try { ac = new (window.AudioContext || window.webkitAudioContext)(); } catch { } }
+  if (ac && ac.state === 'suspended') ac.resume();
   if (unlocked) return;
   unlocked = true;
-  if (audio.dataset.src) return;
-  try {
-    audio.src = SILENT;
-    const p = audio.play();
-    if (p) p.then(() => audio.pause()).catch(() => { unlocked = false; });
-  } catch { unlocked = false; }
+  decks.forEach((a) => {
+    if (a.dataset.src) return;
+    try { a.src = SILENT; const p = a.play(); if (p) p.then(() => a.pause()).catch(() => { unlocked = false; }); } catch { unlocked = false; }
+  });
 }
 ['pointerdown', 'touchend', 'click'].forEach((e) => document.addEventListener(e, unlock, { capture: true, passive: true }));
 const wantsAudio = () => (S.room?.settings?.audio !== 'host') || S.isHost;
+function setSrc(a, src) { if (a.dataset.src !== src) { a.dataset.src = src; a.dataset.retry = '0'; a.src = src; a.load(); } }
+function preload(src) {
+  if (!src || !wantsAudio()) return;
+  if (decks.some((a) => a.dataset.src === src)) return;
+  setSrc(decks[1 - cur], src);
+}
 function loadTrack(r) {
   clearTimeout(playTimer);
-  if (!wantsAudio()) { audio.pause(); return; }
+  if (!wantsAudio()) { decks.forEach((a) => a.pause()); return; }
   const src = r.track.preview;
-  if (audio.dataset.src !== src) { audio.dataset.src = src; audio.src = src; audio.load(); }
+  let idx = decks.findIndex((a) => a.dataset.src === src);
+  if (idx < 0) { idx = 1 - cur; setSrc(decks[idx], src); }
+  decks[1 - idx].pause();
+  cur = idx;
   playTimer = setTimeout(() => startAt(r), Math.max(0, r.t0 - now()));
+  const nxt = S.room?.queue?.[r.i + 1]; if (nxt) setTimeout(() => preload(nxt.preview), 1500);
 }
 function startAt(r) {
   if (!wantsAudio() || S.room?.round?.i !== r.i) return;
+  const a = decks[cur];
   const el = (now() - r.t0) / 1000;
-  try { if (el > 0.3) audio.currentTime = el; else audio.currentTime = 0; } catch { }
-  const p = audio.play();
-  if (p) p.then(() => $('unlock').classList.remove('on')).catch(() => $('unlock').classList.add('on'));
+  try { a.currentTime = el > 0.25 ? Math.min(el, 28) : 0; } catch { }
+  const p = a.play();
+  if (p) p.then(() => $('unlock').classList.remove('on')).catch((e) => { if (e?.name === 'NotAllowedError') $('unlock').classList.add('on'); });
 }
-audio.addEventListener('playing', () => {
+function onPlaying(a) {
   const r = S.room?.round;
-  if (!r) return;
+  if (!r || a !== decks[cur]) return;
   const exp = (now() - r.t0) / 1000;
-  if (exp > 0 && exp < 29 && Math.abs(audio.currentTime - exp) > 0.35) { try { audio.currentTime = exp; } catch { } }
-});
-function stopAudio() { clearTimeout(playTimer); audio.pause(); }
+  if (exp > 0.3 && exp < 28 && Math.abs(a.currentTime - exp) > 0.35) { try { a.currentTime = exp; } catch { } }
+}
+function onAudioError(a) {
+  if (!a.dataset.src || a.dataset.src === SILENT) return;
+  const r = S.room?.round;
+  if (+a.dataset.retry < 2) {
+    a.dataset.retry = +a.dataset.retry + 1;
+    setTimeout(() => { a.load(); if (r && a === decks[cur] && r.phase === 'play') startAt(r); }, 400);
+  } else if (a === decks[cur]) toast('Cet extrait ne veut pas charger 😕');
+}
+function stopAudio() { clearTimeout(playTimer); decks.forEach((a) => a.pause()); }
 $('unlockBtn').onclick = () => { $('unlock').classList.remove('on'); const r = S.room?.round; if (r) startAt(r); };
+function setMuted(m) {
+  S.muted = m; store.set('muted', m ? '1' : null);
+  decks.forEach((a) => (a.muted = m));
+  $('pMute').textContent = m ? '🔇' : '🔊';
+}
+$('pMute').onclick = () => setMuted(!S.muted);
+setMuted(S.muted);
 
-// ---------- data ----------
+let wake = null;
+async function keepAwake(on) {
+  try {
+    if (on && !wake && 'wakeLock' in navigator && document.visibilityState === 'visible') { wake = await navigator.wakeLock.request('screen'); wake.addEventListener('release', () => (wake = null)); }
+    if (!on && wake) { await wake.release(); wake = null; }
+  } catch { }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible' || !S.code) return;
+  syncClock().then(() => { refreshRoom(); refreshPlayers(); });
+  const r = S.room?.round;
+  if (S.room?.status === 'playing') keepAwake(true);
+  if (r && r.phase === 'play' && now() > r.t0 && wantsAudio()) startAt(r);
+});
+
+// ================= data =================
 async function refreshRoom() {
   const { data, error } = await sb.from('rooms').select('*').eq('code', S.code).maybeSingle();
-  if (error) return;
+  if (error || !S.code) return;
   if (!data) { toast('Cette partie n\'existe plus'); return exitRoom(); }
   S.room = data; onRoom();
 }
 async function refreshPlayers() {
   const { data, error } = await sb.from('players').select('id,name,color,playlist,score,last_gain,joined_at').eq('room_code', S.code).order('joined_at');
-  if (error) return;
+  if (error || !S.code) return;
   S.players = data;
-  if (S.code && !data.some((p) => p.id === pid)) { toast('Tu n\'es plus dans la partie'); return exitRoom(); }
+  if (!data.some((p) => p.id === pid)) { toast('Tu n\'es plus dans la partie'); return exitRoom(); }
   render();
 }
 async function refreshVotes() {
   const r = S.room?.round;
   if (!r) { S.votes = []; return; }
-  const { data } = await sb.from('votes').select('player_id,guess_id,voted_at').eq('room_code', S.code).eq('round_idx', r.i);
+  const { data } = await sb.from('votes').select('player_id,guesses,voted_at').eq('room_code', S.code).eq('round_idx', r.i);
+  if (S.room?.round?.i !== r.i) return;
   S.votes = data || [];
   if (S.room?.round?.phase === 'play') renderVoted();
 }
@@ -123,11 +219,11 @@ function subscribe() {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'votes', filter: 'room_code=eq.' + S.code }, () => refreshVotes())
     .subscribe();
   clearInterval(S.poll);
-  S.poll = setInterval(() => { if (!S.code) return; refreshRoom(); refreshPlayers(); if (S.room?.status === 'playing') refreshVotes(); }, 3000);
+  S.poll = setInterval(() => { if (!S.code) return; refreshRoom(); refreshPlayers(); if (S.room?.status === 'playing') refreshVotes(); }, 2500);
 }
 async function enterRoom(code) {
   S.code = code; store.set('room', code);
-  S.lastKey = ''; S.mineKey = null; S.revealing = false; S.advancing = false;
+  Object.assign(S, { lastKey: '', mineKey: null, revealing: false, advancing: false, revealDrawn: null, endKey: '' });
   await syncClock();
   await refreshRoom();
   if (!S.code) return;
@@ -137,35 +233,52 @@ async function enterRoom(code) {
 function exitRoom() {
   if (S.channel) sb.removeChannel(S.channel);
   clearInterval(S.poll);
-  stopAudio();
+  stopAudio(); keepAwake(false);
   Object.assign(S, { code: null, room: null, players: [], votes: [], channel: null, isHost: false, lastKey: '', mineKey: null });
   store.set('room', null);
+  setMode('home');
   show('home');
 }
 
-// ---------- home / create / join ----------
-const settings = { per: 5, time: 20, audio: 'all' };
+// ================= home / create / join =================
+const settings = { mode: 'mix', per: 10, time: 20, audio: 'all' };
+function placePill(seg) {
+  let pill = seg.querySelector('.pill');
+  if (!pill) { pill = document.createElement('span'); pill.className = 'pill'; seg.prepend(pill); }
+  const on = seg.querySelector('button.on'); if (!on) return;
+  pill.style.width = on.offsetWidth + 'px';
+  pill.style.transform = `translateX(${on.offsetLeft}px)`;
+}
+function perHint() { $('perHint').textContent = `À 4 joueurs, ça fait ${settings.per * 4} manches.`; }
 document.querySelectorAll('.seg').forEach((seg) => {
   seg.addEventListener('click', (e) => {
     const b = e.target.closest('button'); if (!b) return;
     seg.querySelectorAll('button').forEach((x) => x.classList.toggle('on', x === b));
     const k = seg.dataset.set; settings[k] = k === 'audio' ? b.dataset.v : +b.dataset.v;
+    placePill(seg); perHint(); buzz(8);
   });
 });
+$('modes').addEventListener('click', (e) => {
+  const b = e.target.closest('.mode'); if (!b) return;
+  document.querySelectorAll('#modes .mode').forEach((x) => x.classList.toggle('on', x === b));
+  settings.mode = b.dataset.v; buzz(10);
+});
+addEventListener('resize', () => document.querySelectorAll('.seg').forEach(placePill));
+perHint();
 $('cName').value = $('jName').value = store.get('name') || '';
-$('goCreate').onclick = () => { setErr('cErr'); show('create'); };
+$('goCreate').onclick = () => { setErr('cErr'); show('create'); requestAnimationFrame(() => document.querySelectorAll('#s-create .seg').forEach(placePill)); };
 $('goJoin').onclick = () => { setErr('jErr'); show('join'); };
 document.querySelectorAll('[data-back]').forEach((b) => (b.onclick = () => show('home')));
 $('jCode').addEventListener('input', (e) => { e.target.value = e.target.value.toUpperCase().replace(/[^A-Z]/g, ''); });
 
 const LETTERS = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
-const busy = (btn, on, label) => { btn.disabled = on; if (label) btn.textContent = label; };
+const busy = (btn, on, label) => { if (!btn) return; btn.disabled = on; if (label) btn.innerHTML = label; };
 
 $('doCreate').onclick = async () => {
   const name = $('cName').value.trim();
   if (!name) return setErr('cErr', 'Mets ton prénom');
   setErr('cErr'); store.set('name', name);
-  const btn = $('doCreate'); busy(btn, true, 'Création…');
+  const btn = $('doCreate'); busy(btn, true, '<span class="spinner"></span>');
   try {
     let code = null;
     for (let i = 0; i < 6 && !code; i++) {
@@ -188,7 +301,7 @@ $('doJoin').onclick = async () => {
   if (code.length !== 4) return setErr('jErr', 'Le code fait 4 lettres');
   if (!name) return setErr('jErr', 'Mets ton prénom');
   setErr('jErr'); store.set('name', name);
-  const btn = $('doJoin'); busy(btn, true, 'Connexion…');
+  const btn = $('doJoin'); busy(btn, true, '<span class="spinner"></span>');
   try {
     const { data: room } = await sb.from('rooms').select('code,status').eq('code', code).maybeSingle();
     if (!room) return setErr('jErr', 'Aucune partie avec ce code');
@@ -227,7 +340,7 @@ $('invite').onclick = async () => {
   try { await navigator.clipboard.writeText(url); toast('Lien copié !'); } catch { toast('Code : ' + S.code); }
 };
 
-// ---------- playlist ----------
+// ================= playlist =================
 const ERRS = {
   BAD_LINK: 'Ce lien n\'est pas un lien de playlist Apple Music ou Spotify.',
   PRIVATE: 'Ce lien est privé. Dans Apple Music, ouvre la playlist → Partager → Copier le lien.',
@@ -239,7 +352,7 @@ async function addPlaylist() {
   const inp = $('plUrl'); const btn = $('plAdd');
   const url = inp.value.trim();
   if (!url) return setErr('plErr', 'Colle d\'abord le lien de ta playlist');
-  setErr('plErr'); busy(btn, true, '…');
+  setErr('plErr'); busy(btn, true, '<span class="spinner"></span>');
   try {
     const { data, error } = await sb.functions.invoke('playlist', { body: { url } });
     if (error) {
@@ -247,10 +360,12 @@ async function addPlaylist() {
       try { code = (await error.context.json()).error || code; } catch { }
       throw new Error(code);
     }
-    const playlist = { name: data.name || 'Ma playlist', cover: data.cover || '', source: data.source, count: data.tracks.length };
-    const { error: e2 } = await sb.from('players').update({ playlist, tracks: data.tracks }).eq('id', pid);
+    const seen = new Set();
+    const tracks = data.tracks.filter((t) => { const k = songKey(t); if (seen.has(k)) return false; seen.add(k); return true; });
+    const playlist = { name: data.name || 'Ma playlist', cover: data.cover || '', source: data.source, count: tracks.length };
+    const { error: e2 } = await sb.from('players').update({ playlist, tracks }).eq('id', pid);
     if (e2) throw new Error('NET');
-    toast(`${data.tracks.length} sons trouvés 🎶`);
+    toast(`${tracks.length} sons trouvés 🎶`); sfx('good'); buzz(20);
     await refreshPlayers();
   } catch (e) {
     setErr('plErr', ERRS[e.message] || 'Ça n\'a pas marché. Vérifie le lien et réessaie.');
@@ -261,23 +376,25 @@ async function removePlaylist() {
   await refreshPlayers();
 }
 
-// ---------- rendering ----------
+// ================= rendering =================
 function onRoom() {
   S.isHost = S.room.host_id === pid;
   render();
 }
 function render() {
   const r = S.room; if (!r || !S.code) return;
-  if (r.status === 'lobby') { stopAudio(); S.lastKey = ''; S.myVotes = {}; S.endKey = ''; renderLobby(); if (S.screen !== 'lobby') show('lobby'); return; }
-  if (r.status === 'preparing') { if (S.screen !== 'load') show('load'); return; }
-  if (r.status === 'ended') { renderEnd(); return; }
+  if (r.status === 'lobby') { stopAudio(); setMode('home'); Object.assign(S, { lastKey: '', myVotes: {}, endKey: '', revealDrawn: null }); renderLobby(); show('lobby'); return; }
+  if (r.status === 'preparing') { setMode('home'); renderLoad(); show('load'); return; }
+  keepAwake(true);
+  if (r.status === 'ended') { setMode('home'); renderEnd(); return; }
   const rd = r.round; if (!rd) return;
+  setMode(rd.type || 'who');
   const key = rd.i + '-' + rd.phase;
   if (key !== S.lastKey) {
     S.lastKey = key;
-    if (rd.phase === 'play') { S.revealing = false; S.advancing = false; S.votes = []; loadTrack(rd); refreshVotes(); renderPlay(); show('play'); }
+    if (rd.phase === 'play') { Object.assign(S, { revealing: false, advancing: false, votes: [], lastCd: null, hurry: false, cardsShown: -1 }); loadTrack(rd); refreshVotes(); renderPlay(true); show('play'); }
     else { renderReveal(); show('reveal'); }
-  } else if (rd.phase === 'play') renderPlay();
+  } else if (rd.phase === 'play') renderPlay(false);
   else renderReveal();
 }
 
@@ -290,112 +407,206 @@ function renderLobby() {
     $('mine').innerHTML = p
       ? `<h3>Ta playlist</h3><div class="pl">${p.cover ? `<img src="${esc(p.cover)}" alt="">` : '<span class="ph"></span>'}<div><div class="t">${esc(p.name)}</div><div class="s">${p.count} sons · ${p.source === 'apple' ? 'Apple Music' : 'Spotify'}</div></div><button id="plChange">Changer</button></div>`
       : `<h3>Colle le lien de ta playlist</h3>
-         <div class="row"><input class="input" id="plUrl" inputmode="url" autocomplete="off" placeholder="https://music.apple.com/… ou open.spotify.com/…"><button class="addbtn" id="plAdd">Ajouter</button></div>
+         <div class="row"><input class="input" id="plUrl" inputmode="url" autocomplete="off" placeholder="music.apple.com/… ou open.spotify.com/…"><button class="addbtn" id="plAdd">Ajouter</button></div>
          <div class="err" id="plErr"></div>
-         <p class="how">Dans <b>Apple Music</b> ou <b>Spotify</b> : ouvre une de tes playlists → <b>Partager</b> → <b>Copier le lien</b>, puis colle-le ici. Tes titres likés ne marchent pas directement : mets-les dans une playlist.</p>`;
+         <p class="how">Dans <b>Apple Music</b> ou <b>Spotify</b> : ouvre une de tes playlists → <b>Partager</b> → <b>Copier le lien</b>, puis colle-le ici. Les titres likés ne marchent pas directement : mets-les dans une playlist.</p>`;
     if (p) $('plChange').onclick = removePlaylist;
     else { $('plAdd').onclick = addPlaylist; $('plUrl').addEventListener('keydown', (e) => { if (e.key === 'Enter') addPlaylist(); }); }
   }
-  $('lCode').textContent = S.code;
-  const ready = S.players.filter((p) => p.playlist);
-  $('lCount').textContent = `· ${S.players.length}`;
-  setHTML($('plist'), S.players.map((p) => `<div class="pitem">${av(p)}<div class="n">${esc(p.name)}${p.id === pid ? ' <span class="muted small">(toi)</span>' : ''}${p.id === S.room.host_id ? '<span class="crown">HÔTE</span>' : ''}</div><div class="st ${p.playlist ? 'ok' : ''}">${p.playlist ? `✓ ${p.playlist.count} sons` : 'choisit sa playlist…'}</div></div>`).join(''));
+  if ($('lCode')._c !== S.code) { $('lCode')._c = S.code; $('lCode').innerHTML = [...S.code].map((c, i) => `<span style="--i:${i}">${c}</span>`).join(''); }
   const st = S.room.settings || {};
-  const recap = `${st.per} sons par joueur · ${st.time} s pour voter · son ${st.audio === 'host' ? 'sur le tel de l\'hôte' : 'sur tous les tels'}`;
+  const m = MODES[st.mode || 'who'];
+  const ready = S.players.filter((p) => p.playlist);
+  const total = Math.min(120, (st.per || 10) * Math.max(ready.length, 1));
+  setHTML($('lMode'), `<span class="chip" style="background:${m.bg}">${m.ic} ${m.name}</span><span>${st.per} par joueur · ${st.time} s${st.audio === 'host' ? ' · son chez l\'hôte' : ''}</span>`);
+  $('lCount').textContent = `· ${S.players.length}`;
+  keyed($('plist'), S.players, (p) => p.id, (p) => `<div class="pitem">${av(p)}<div class="n">${esc(p.name)}${p.id === pid ? ' <span class="muted small">(toi)</span>' : ''}${p.id === S.room.host_id ? '<span class="crown">HÔTE</span>' : ''}</div><div class="st ${p.playlist ? 'ok' : ''}">${p.playlist ? `${p.playlist.count} sons` : '<span class="dots">choisit sa playlist</span>'}</div></div>`);
   if (S.isHost) {
     const ok = ready.length >= 2;
-    setHTML($('lFoot'), `<p class="muted small" style="text-align:center;margin:0">${ok ? (ready.length < S.players.length ? 'Ceux qui n\'ont pas mis de playlist voteront quand même.' : recap) : 'Il faut au moins 2 joueurs avec une playlist.'}</p><button class="btn main" id="start" ${ok ? '' : 'disabled'}>Lancer la partie</button>`);
+    setHTML($('lFoot'), `<p class="small" style="text-align:center;margin:0;font-weight:700">${ok ? `≈ ${total} manches${ready.length < S.players.length ? ' · ceux sans playlist joueront quand même' : ''}` : 'Il faut au moins 2 joueurs avec une playlist.'}</p><button class="btn main" id="start" ${ok ? '' : 'disabled'}>Lancer la partie</button>`);
   } else {
-    setHTML($('lFoot'), `<p class="muted small" style="text-align:center;margin:0">${recap}</p><div class="wait dots">En attente de l'hôte</div>`);
+    setHTML($('lFoot'), `<div class="wait"><span class="dots">En attente de l'hôte</span></div>`);
   }
 }
+$('lFoot').addEventListener('click', (e) => { if (e.target.closest('#start') && S.isHost) startGame(); });
 
-function renderPlay() {
+function renderLoad() {
+  if (!S.isHost) { $('loadTxt').textContent = 'L\'hôte prépare les sons'; $('loadBar').style.width = '40%'; $('loadSub').textContent = 'Ça prend quelques secondes.'; }
+}
+
+// who may answer this round
+const voterIds = (rd) => S.players.map((p) => p.id).filter((id) => (rd.type === 'who' ? !(rd.owners || []).includes(id) : rd.type === 'playlist' ? id !== rd.target : true));
+const isMine = (rd) => (rd.type === 'who' && (rd.owners || []).includes(pid)) || (rd.type === 'playlist' && rd.target === pid);
+
+function renderPlay(fresh) {
   const rd = S.room.round; const total = S.room.queue_len;
-  $('pRound').textContent = `Son ${rd.i + 1}/${total}`;
+  const type = rd.type || 'who';
+  $('pRound').textContent = `${rd.i + 1}/${total}`;
   const me = byId(pid); $('pScore').textContent = `${me?.score ?? 0} pts`;
-  const lab = $('pLabel');
-  if (lab.dataset.k !== String(rd.i)) {
-    lab.dataset.k = rd.i;
-    lab.innerHTML = rd.track.art ? `<img src="${esc(rd.track.art)}" alt="">` : 'ON<br>REPEAT';
-    $('pTitle').textContent = rd.track.title; $('pArtist').textContent = rd.track.artist;
+  const mv = S.myVotes[rd.i] || (S.myVotes[rd.i] = { sel: [], sent: false });
+  if (fresh) {
+    $('pMode').textContent = `${MODES[type].ic} ${MODES[type].name}`;
+    const mt = $('pMode'); mt.style.animation = 'none'; void mt.offsetWidth; mt.style.animation = '';
+    $('pDisc').classList.remove('hurry'); $('pCd').innerHTML = '';
+    $('pDisc').classList.toggle('sm', type !== 'who');
+    $('pLabel').style.background = type === 'blind' ? 'var(--sun)' : type === 'playlist' ? 'var(--sky)' : 'var(--lime)';
+    const body = $('pBody'); body._h = null; body.innerHTML = '';
+    if (isMine(rd)) {
+      const others = type === 'who' ? (rd.owners || []).filter((id) => id !== pid) : [];
+      body.innerHTML = `<div class="card mine-round"><div style="font-size:40px">🤫</div><div class="big">${type === 'playlist' ? 'C\'est ta playlist !' : 'C\'est ton son !'}</div><div style="font-weight:700">${others.length ? `${names(others)} l'a aussi. ` : ''}Fais genre de rien, les autres cherchent…</div></div>`;
+    } else if (type === 'blind') {
+      body.innerHTML = `<div class="q">C'est quoi ce titre ?</div><div class="choices" id="pChoices">${rd.choices.map((c, i) => `<button class="vote choice kr enter" style="--d:${[0, 50, 90, 120][i]}ms" data-c="${i}"><span class="lt">${'ABCD'[i]}</span><span>${esc(shortTitle(c))}</span></button>`).join('')}</div>`;
+    } else {
+      body.innerHTML = `${type === 'playlist' ? '<div class="cards" id="pCards">' + [0, 1, 2, 3].map((i) => `<div class="pcard hid" data-i="${i}">?</div>`).join('') + '</div>' : ''}<div class="q">${type === 'playlist' ? 'C\'est la playlist de qui ?' : 'C\'est le son de qui ?'}</div>${type === 'who' ? '<div class="qsub">Ça peut être plusieurs personnes</div>' : ''}<div class="grid" id="pVotes"></div>${type === 'who' ? '<button class="btn main submit" id="pSend" disabled>Valider</button>' : ''}`;
+    }
   }
-  const mine = S.myVotes[rd.i];
-  const opts = (rd.ids || []).map(byId).filter(Boolean);
-  setHTML($('pVotes'), opts.map((p) => `<button class="vote ${mine === p.id ? 'sel' : ''}" data-id="${p.id}">${av(p)}<span>${esc(p.name)}${p.id === pid ? ' <span class="small">(toi)</span>' : ''}</span></button>`).join(''));
+  const grid = $('pVotes');
+  if (grid) {
+    const opts = (rd.ids || []).filter((id) => id !== pid).map(byId).filter(Boolean);
+    keyed(grid, opts, (p) => p.id, (p) => `<button class="vote" data-id="${p.id}" style="--sel:${color(p)}">${av(p)}<span>${esc(p.name)}</span></button>`, stagger);
+    grid.querySelectorAll('.vote').forEach((b) => b.classList.toggle('sel', mv.sel.includes(b.dataset.id)));
+    grid.classList.toggle('locked', mv.sent);
+  }
+  const ch = $('pChoices');
+  if (ch) { ch.querySelectorAll('.choice').forEach((b) => b.classList.toggle('sel', mv.sel.includes(+b.dataset.c))); ch.classList.toggle('locked', mv.sent); }
+  const send = $('pSend');
+  if (send) { send.disabled = mv.sent || !mv.sel.length; send.textContent = mv.sent ? 'Réponse envoyée ✓' : mv.sel.length > 1 ? `Valider (${mv.sel.length})` : 'Valider'; }
   $('pNote').textContent = (S.room.settings?.audio === 'host' && !S.isHost) ? '🔊 Le son joue sur le téléphone de l\'hôte' : '';
   renderVoted();
 }
 function renderVoted() {
+  const rd = S.room?.round; if (!rd) return;
   const done = new Set(S.votes.map((v) => v.player_id));
-  setHTML($('pVoted'), S.players.map((p) => av(p, done.has(p.id) ? 'y' : '')).join(''));
+  const vs = voterIds(rd).map(byId).filter(Boolean);
+  keyed($('pVoted'), vs, (p) => p.id, (p) => av(p, done.has(p.id) ? 'y' : ''));
 }
-$('pVotes').addEventListener('click', async (e) => {
-  const b = e.target.closest('.vote'); if (!b) return;
-  const rd = S.room?.round; if (!rd || rd.phase !== 'play') return;
-  const id = b.dataset.id;
-  S.myVotes[rd.i] = id;
-  document.querySelectorAll('#pVotes .vote').forEach((x) => x.classList.toggle('sel', x === b));
-  if (navigator.vibrate) navigator.vibrate(15);
-  const { error } = await sb.from('votes').upsert({ room_code: S.code, round_idx: rd.i, player_id: pid, guess_id: id, voted_at: new Date(now()).toISOString() });
-  if (error) toast('Vote pas envoyé, réessaie');
+async function sendVote(rd, sel) {
+  const mv = S.myVotes[rd.i];
+  mv.sent = true; renderPlay(false);
+  buzz([10, 30, 10]); sfx('pop');
+  if (!S.votes.some((v) => v.player_id === pid)) S.votes.push({ player_id: pid, guesses: sel }); renderVoted();
+  const guessId = typeof sel[0] === 'string' ? sel[0] : null;
+  const { error } = await sb.from('votes').upsert({ room_code: S.code, round_idx: rd.i, player_id: pid, guess_id: guessId, guesses: sel, voted_at: new Date(now()).toISOString() });
+  if (error) { mv.sent = false; renderPlay(false); toast('Réponse pas envoyée, réessaie'); }
   refreshVotes();
+}
+$('pBody').addEventListener('click', (e) => {
+  const rd = S.room?.round; if (!rd || rd.phase !== 'play' || isMine(rd)) return;
+  const mv = S.myVotes[rd.i]; if (!mv || mv.sent) return;
+  if (e.target.closest('#pSend')) { if (mv.sel.length) sendVote(rd, mv.sel.slice()); return; }
+  const c = e.target.closest('.choice');
+  if (c) { mv.sel = [+c.dataset.c]; sendVote(rd, mv.sel.slice()); return; }
+  const b = e.target.closest('.vote'); if (!b) return;
+  const id = b.dataset.id;
+  if (rd.type === 'who') {
+    mv.sel = mv.sel.includes(id) ? mv.sel.filter((x) => x !== id) : [...mv.sel, id];
+    buzz(8); sfx('card'); renderPlay(false);
+  } else { mv.sel = [id]; sendVote(rd, [id]); }
 });
 
+function countUp(el, from, to, ms) {
+  if (reduced || from === to) { el.textContent = to; return; }
+  const t0 = performance.now();
+  const step = (t) => { const k = Math.min(1, (t - t0) / ms); const e = 1 - Math.pow(1 - k, 3); el.textContent = Math.round(from + (to - from) * e); if (k < 1) requestAnimationFrame(step); };
+  requestAnimationFrame(step);
+}
+function guessText(rd, x) {
+  if (x.role === 'owner') return rd.type === 'playlist' ? 'sa playlist 🤫' : 'son son 🤫';
+  const g = x.guesses || [];
+  if (!g.length) return 'pas de réponse';
+  if (rd.type === 'blind') return '« ' + esc(shortTitle(rd.choices?.[g[0]] ?? '?')) + ' »';
+  return 'a dit ' + names(g);
+}
 function renderReveal() {
   const rd = S.room.round; const total = S.room.queue_len;
-  $('rRound').textContent = `Son ${rd.i + 1}/${total}`;
-  const me = byId(pid); $('rScore').textContent = `${me?.score ?? 0} pts`;
-  $('rLabel').innerHTML = rd.track.art ? `<img src="${esc(rd.track.art)}" alt="">` : 'ON<br>REPEAT';
-  $('rTitle').textContent = rd.track.title; $('rArtist').textContent = rd.track.artist;
-  const owners = (rd.owners || []).map((id) => byId(id) || { name: '?', color: 0 });
-  $('rOwners').innerHTML = owners.map((p) => `<span class="owner" style="background:${color(p)}">${av(p)}${esc(p.name)}</span>`).join('');
-  const res = (rd.results || []).slice().sort((a, b) => b.gain - a.gain);
+  const type = rd.type || 'who';
+  $('rRound').textContent = `${rd.i + 1}/${total}`;
+  const res = rd.results || [];
   const myRes = res.find((x) => x.id === pid);
-  const mb = $('rMine');
-  if (myRes?.gain > 0) { mb.textContent = `Bien vu ! +${myRes.gain}`; mb.className = 'mybanner good'; }
-  else if (myRes?.guess) { mb.textContent = 'Raté…'; mb.className = 'mybanner'; }
-  else { mb.textContent = 'Pas de vote'; mb.className = 'mybanner'; }
-  if (S.confFor !== rd.i && myRes?.gain > 0) { S.confFor = rd.i; confetti(40); }
-  $('rRes').innerHTML = res.map((x) => {
-    const p = byId(x.id); if (!p) return '';
-    const g = x.guess ? byId(x.guess) : null;
-    return `<div class="ritem">${av(p)}<div><div>${esc(p.name)}</div><div class="g">${g ? 'a dit ' + esc(g.name) : 'n\'a pas voté'}</div></div><div class="pts ${x.gain ? 'good' : 'zero'}">${x.gain ? '+' + x.gain : '0'}</div></div>`;
-  }).join('');
+  const me = byId(pid);
+  if (S.revealDrawn !== rd.i) {
+    S.revealDrawn = rd.i;
+    $('rScore').textContent = `${myRes?.total ?? me?.score ?? 0} pts`;
+    const pl = type === 'playlist';
+    $('rDisc').style.display = pl ? 'none' : '';
+    $('rCards').style.display = pl ? '' : 'none';
+    if (pl) $('rCards').innerHTML = (rd.cards || []).map((c, i) => c.art ? `<img src="${esc(c.art)}" alt="" style="--i:${i}">` : `<span class="ph" style="--i:${i}"></span>`).join('');
+    $('rLabel').innerHTML = rd.track?.art ? `<img src="${esc(rd.track.art)}" alt="">` : 'ON<br>REPEAT';
+    $('rTitle').textContent = pl ? '' : shortTitle(rd.track?.title); $('rArtist').textContent = pl ? '' : (rd.track?.artist || '');
+    $('rWho').textContent = pl ? 'C\'était la playlist de' : type === 'blind' ? 'Le son de' : 'C\'était dans la playlist de';
+    const owners = (pl ? [rd.target] : (rd.owners || [])).map((id) => byId(id) || { name: '?', color: 0 });
+    $('rOwners').innerHTML = owners.map((p, i) => `<span class="owner" style="background:${color(p)};--i:${i}">${av(p)}${esc(p.name)}</span>`).join('');
+    document.querySelectorAll('#s-reveal .song .ti, #s-reveal .song .ar, #rWho, #rRes').forEach((el) => { el.style.animation = 'none'; void el.offsetWidth; el.style.animation = ''; });
+    const mb = $('rMine');
+    mb.className = 'mybanner';
+    let good = false;
+    if (myRes?.role === 'owner') { mb.textContent = myRes.gain ? `Bien caché ! +${myRes.gain}` : 'Grillé 😅'; good = myRes.gain > 0; }
+    else if (myRes?.gain > 0) { mb.textContent = myRes.ok ? (type === 'blind' ? `Trouvé ! +${myRes.gain}` : `Bien vu ! +${myRes.gain}`) : `Presque… +${myRes.gain}`; good = true; }
+    else if (myRes?.guesses?.length) mb.textContent = 'Raté…';
+    else mb.textContent = 'Trop lent !';
+    if (good) mb.classList.add('good');
+    void mb.offsetWidth; mb.classList.add('go');
+    setTimeout(() => { if (good) { sfx('good'); buzz([20, 40, 30]); if (myRes.ok || myRes.role === 'owner') confetti(34); } else if (myRes) sfx('bad'); }, 550);
+    const rows = res.map((x) => ({ ...x, p: byId(x.id), before: (x.total ?? 0) - x.gain })).filter((x) => x.p);
+    const before = rows.slice().sort((a, b) => b.before - a.before);
+    const box = $('rRes');
+    box.innerHTML = before.map((x, i) => `<div class="ritem ${x.id === pid ? 'me' : ''}" data-id="${x.id}"><span class="rk">${i + 1}</span>${av(x.p)}<div><div>${esc(x.p.name)}</div><div class="g">${guessText(rd, x)}</div></div><span class="gain ${x.gain ? 'good' : 'zero'}" style="--i:${i}">${x.gain ? '+' + x.gain : '0'}</span><span class="tot">${x.before}</span></div>`).join('');
+    const ri = rd.i;
+    setTimeout(() => {
+      if (S.revealDrawn !== ri) return;
+      box.querySelectorAll('.ritem').forEach((el) => { const x = rows.find((r) => r.id === el.dataset.id); countUp(el.querySelector('.tot'), x.before, x.total ?? x.before + x.gain, 700); });
+    }, 1300);
+    setTimeout(() => {
+      if (S.revealDrawn !== ri) return;
+      const els = [...box.querySelectorAll('.ritem')];
+      const first = new Map(els.map((el) => [el, el.getBoundingClientRect().top]));
+      rows.slice().sort((a, b) => (b.total ?? 0) - (a.total ?? 0)).forEach((x, i) => { const el = box.querySelector(`[data-id="${x.id}"]`); box.appendChild(el); el.querySelector('.rk').textContent = i + 1; });
+      if (reduced) return;
+      els.forEach((el) => {
+        const dy = first.get(el) - el.getBoundingClientRect().top;
+        if (dy) el.animate([{ transform: `translateY(${dy}px)` }, { transform: 'translateY(0)' }], { duration: 550, easing: 'cubic-bezier(.2,1.2,.35,1)' });
+      });
+    }, 2150);
+  }
   const last = rd.i + 1 >= total;
   if (S.isHost) {
-    if (!$('nextBtn')) { $('rFoot').innerHTML = `<button class="btn main" id="nextBtn" style="width:100%"></button>`; $('nextBtn').onclick = advance; }
-  } else if (!$('rWait')) $('rFoot').innerHTML = `<div class="wait" id="rWait"></div>`;
+    if (!$('nextBtn')) { $('rFoot').innerHTML = `<div class="nextbar"><i id="nextBar"></i></div><button class="btn main" id="nextBtn" style="width:100%"></button>`; $('nextBtn').onclick = advance; }
+  } else if (!$('rWait')) $('rFoot').innerHTML = `<div class="nextbar"><i id="nextBar"></i></div><div class="wait" id="rWait"></div>`;
   updateRevealFoot(last);
 }
 function updateRevealFoot(last) {
   const rd = S.room?.round; if (!rd || rd.phase !== 'reveal') return;
-  const s = Math.max(0, Math.ceil((rd.next - now()) / 1000));
-  const txt = last ? `Résultats dans ${s} s` : `Son suivant dans ${s} s`;
-  if ($('nextBtn')) $('nextBtn').textContent = last ? `Voir le classement (${s})` : `Son suivant (${s})`;
-  if ($('rWait')) $('rWait').textContent = txt;
+  const left = Math.max(0, rd.next - now());
+  const s = Math.ceil(left / 1000);
+  if ($('nextBar')) $('nextBar').style.transform = `scaleX(${Math.min(1, left / REVEAL_MS)})`;
+  if ($('nextBtn')) $('nextBtn').textContent = last ? `Voir le classement (${s})` : `Manche suivante (${s})`;
+  if ($('rWait')) $('rWait').textContent = last ? `Classement final dans ${s} s` : `Manche suivante dans ${s} s`;
 }
 
 function renderEnd() {
   stopAudio();
   const ps = S.players.slice().sort((a, b) => b.score - a.score);
   const k = 'end-' + ps.map((p) => p.id + p.score).join();
-  if (S.screen !== 'end' || S.endKey !== k) {
-    S.endKey = k;
-    const podium = [ps[1], ps[0], ps[2]];
-    const h = [120, 170, 90];
-    $('ePod').innerHTML = podium.map((p, i) => p ? `<div class="pod">${av(p)}<div class="nm">${esc(p.name)}</div><div class="sc">${p.score} pts</div><div class="blk" style="height:${h[i]}px;background:${color(p)};animation-delay:${[0.3, 0.6, 0][i]}s">${[2, 1, 3][i]}</div></div>` : '<div></div>').join('');
-    $('eList').innerHTML = ps.map((p, i) => `<div class="ritem"><span class="muted" style="width:22px;font-weight:800">${i + 1}</span>${av(p)}<div>${esc(p.name)}${p.id === pid ? ' <span class="muted small">(toi)</span>' : ''}</div><div class="pts good">${p.score}</div></div>`).join('');
-    $('eFoot').innerHTML = (S.isHost ? `<button class="btn main" id="again">Rejouer</button>` : `<div class="wait">L'hôte peut relancer une partie</div>`) + `<button class="btn ghost" id="quit">Quitter</button>`;
-    if (S.isHost) $('again').onclick = replay;
-    $('quit').onclick = () => $('leave').click();
-    if (S.screen !== 'end') { show('end'); if (ps[0]?.id === pid) confetti(90); }
+  if (S.screen === 'end' && S.endKey === k) return;
+  const firstTime = S.screen !== 'end';
+  S.endKey = k;
+  const podium = [ps[1], ps[0], ps[2]];
+  const h = [130, 180, 95];
+  const d = firstTime ? [1.0, 1.8, 0.2] : [0, 0, 0];
+  $('ePod').innerHTML = podium.map((p, i) => p ? `<div class="pod" style="--d:${d[i]}s"><div class="who2">${i === 1 ? '<span class="crownico">👑</span>' : ''}${av(p)}<div class="nm">${esc(p.name)}</div><div class="sc">${p.score} pts</div></div><div class="blk" style="height:${h[i]}px;background:${color(p)}">${[2, 1, 3][i]}</div></div>` : '<div></div>').join('');
+  $('eList').innerHTML = ps.map((p, i) => `<div class="ritem ${p.id === pid ? 'me' : ''}"><span class="rk">${i + 1}</span>${av(p)}<div>${esc(p.name)}${p.id === pid ? ' <span class="muted small">(toi)</span>' : ''}</div><span class="tot" style="margin-left:auto">${p.score}</span></div>`).join('');
+  $('eFoot').innerHTML = (S.isHost ? `<button class="btn main" id="again">Rejouer</button>` : `<div class="wait">L'hôte peut relancer une partie</div>`) + `<button class="btn ghost" id="quit">Quitter</button>`;
+  if (S.isHost) $('again').onclick = replay;
+  $('quit').onclick = () => $('leave').click();
+  if (firstTime) {
+    show('end');
+    setTimeout(() => { sfx('win'); confetti(ps[0]?.id === pid ? 110 : 60); buzz([30, 60, 30]); }, 2300);
   }
 }
 
 function confetti(n) {
+  if (reduced) return;
   const box = $('conf');
-  if (matchMedia('(prefers-reduced-motion: reduce)').matches) return;
   for (let i = 0; i < n; i++) {
     const c = document.createElement('i');
     c.style.left = Math.random() * 100 + 'vw';
@@ -403,54 +614,138 @@ function confetti(n) {
     c.style.animationDuration = 1.6 + Math.random() * 1.8 + 's';
     c.style.animationDelay = Math.random() * 0.5 + 's';
     box.appendChild(c);
-    setTimeout(() => c.remove(), 4200);
+    setTimeout(() => c.remove(), 4300);
   }
 }
 
-$('lFoot').addEventListener('click', (e) => { if (e.target.closest('#start') && S.isHost) startGame(); });
-
-// ---------- frame loop ----------
+// ================= frame loop =================
 function tick() {
   const r = S.room;
   if (r?.status === 'playing' && r.round) {
     const rd = r.round; const t = now();
     if (rd.phase === 'play' && S.screen === 'play') {
       const pre = rd.t0 - t;
-      $('pCd').textContent = pre > 0 ? Math.ceil(pre / 1000) : '';
-      const frac = pre > 0 ? 1 : Math.max(0, (rd.t0 + rd.dur - t) / rd.dur);
-      $('pBar').style.transform = `scaleX(${frac})`;
-      $('pDisc').classList.toggle('spin', pre <= 0);
-      $('pEq').classList.toggle('off', pre > 0 || (wantsAudio() && audio.paused));
+      const n = pre > 0 ? Math.ceil(pre / 1000) : 0;
+      if (n !== S.lastCd) {
+        S.lastCd = n;
+        $('pCd').innerHTML = n > 0 && n <= 3 ? `<span>${n}</span>` : '';
+        if (n > 0 && n <= 3) { sfx('tick'); buzz(10); }
+      }
+      const left = rd.t0 + rd.dur - t;
+      const frac = pre > 0 ? 1 : Math.max(0, left / rd.dur);
+      $('pRing').style.strokeDashoffset = String(100 - frac * 100);
+      $('pVinyl').classList.toggle('paused', pre > 0);
+      const hurry = pre <= 0 && left < 5000 && left > 0;
+      if (hurry !== S.hurry) { S.hurry = hurry; $('pDisc').classList.toggle('hurry', hurry); }
+      const a = decks[cur];
+      $('pEq').classList.toggle('off', pre > 0 || (wantsAudio() && (a.paused || S.muted)));
+      if (rd.type === 'playlist' && $('pCards')) {
+        const shown = pre > 0 ? 0 : Math.min(4, 1 + Math.floor(-pre / (rd.dur * 0.2)));
+        if (shown !== S.cardsShown) {
+          S.cardsShown = shown;
+          $('pCards').querySelectorAll('.pcard').forEach((el) => {
+            const i = +el.dataset.i; const c = rd.cards?.[i];
+            if (i < shown && c && el.classList.contains('hid')) {
+              el.className = 'pcard in';
+              el.innerHTML = `${c.art ? `<img src="${esc(c.art)}" alt="">` : '<span class="ph"></span>'}<div><div class="t">${esc(shortTitle(c.title))}</div><div class="a">${esc(c.artist)}</div></div>`;
+              sfx('card');
+            }
+          });
+        }
+      }
     } else if (rd.phase === 'reveal') updateRevealFoot(rd.i + 1 >= r.queue_len);
   }
   requestAnimationFrame(tick);
 }
 requestAnimationFrame(tick);
 
-// ---------- host logic ----------
+// ================= host logic =================
+function roundTypes(mode, n) {
+  if (mode !== 'mix') return Array(n).fill(mode);
+  const base = ['who', 'blind', 'playlist'];
+  const out = [];
+  for (let i = 0; i < n; i++) { const r = Math.random(); out.push(i < 3 && n >= 3 ? base[i] : r < 0.45 ? 'who' : r < 0.75 ? 'blind' : 'playlist'); }
+  return shuffle(out);
+}
 async function startGame() {
-  if (S.starting || S.room?.status !== 'lobby') return; S.starting = true; setTimeout(() => (S.starting = false), 4000);
-  const btn = $('start'); if (btn) busy(btn, true, 'Préparation…'); $('lFoot')._h = null;
+  if (S.starting || S.room?.status !== 'lobby') return;
+  S.starting = true; setTimeout(() => (S.starting = false), 5000);
+  const btn = $('start'); busy(btn, true, '<span class="spinner"></span>'); $('lFoot')._h = null;
   const st = S.room.settings;
+  const mode = st.mode || 'who';
   await sb.from('votes').delete().eq('room_code', S.code);
   await sb.from('rooms').update({ status: 'preparing', round: null, queue: null }).eq('code', S.code);
+  $('loadTxt').textContent = 'On prépare les sons'; $('loadBar').style.width = '4%';
   try {
     const { data: pl } = await sb.from('players').select('id,name,tracks').eq('room_code', S.code);
     const ps = pl.filter((p) => p.tracks?.length);
+    const per = Math.max(1, Math.min(st.per || 10, Math.floor(120 / ps.length)));
+    const used = new Set(st.used || []);
+    // who owns which song (same title + main artist = same song)
     const owners = new Map();
-    for (const p of ps) for (const t of p.tracks) { const k = songKey(t); if (!owners.has(k)) owners.set(k, new Set()); owners.get(k).add(p.id); }
-    const pickFor = async (p) => {
-      const seen = new Set(); const pool = shuffle(p.tracks.filter((t) => { const k = songKey(t); if (seen.has(k)) return false; seen.add(k); return true; }));
-      const got = []; let idx = 0;
-      while (got.length < st.per && idx < pool.length) {
-        const batch = pool.slice(idx, idx + Math.min(40, (st.per - got.length) * 2 + 2)); idx += batch.length;
+    const allTracks = [];
+    for (const p of ps) for (const t of p.tracks) { const k = songKey(t); if (!owners.has(k)) { owners.set(k, new Set()); allTracks.push(t); } owners.get(k).add(p.id); }
+    const plans = ps.map((p) => {
+      let types = roundTypes(mode, per);
+      const uniq = new Set(p.tracks.map(songKey)).size;
+      const needOf = (ts) => ts.reduce((s, x) => s + (x === 'playlist' ? 4 : 1), 0);
+      while (needOf(types) > uniq && types.includes('playlist')) types[types.indexOf('playlist')] = mode === 'playlist' ? null : 'who';
+      types = types.filter(Boolean).slice(0, uniq);
+      return { p, types, need: needOf(types) };
+    });
+    let got = 0; const need = plans.reduce((s, x) => s + x.need, 0);
+    const bump = () => { got++; $('loadBar').style.width = Math.min(100, 4 + 96 * got / Math.max(1, need)) + '%'; $('loadSub').textContent = `${Math.min(got, need)} / ${need} sons prêts`; };
+    const taken = new Set();
+    const pickFor = async ({ p, need }) => {
+      const seen = new Set();
+      const all = p.tracks.filter((t) => { const k = songKey(t); if (seen.has(k)) return false; seen.add(k); return true; });
+      const fresh = shuffle(all.filter((t) => !used.has(songKey(t))));
+      const pool = fresh.length >= need ? fresh : [...fresh, ...shuffle(all.filter((t) => used.has(songKey(t))))];
+      const out = []; let idx = 0;
+      while (out.length < need && idx < pool.length) {
+        const batch = [];
+        while (batch.length < Math.min(40, (need - out.length) + 4) && idx < pool.length) { const t = pool[idx++]; if (!taken.has(songKey(t))) batch.push(t); }
+        if (!batch.length) break;
         const { data } = await sb.functions.invoke('playlist', { body: { resolve: batch } });
-        for (const t of data?.tracks || []) if (t.preview && got.length < st.per) got.push({ title: t.title, artist: t.artist, art: t.art || '', preview: t.preview, k: songKey(t), by: p.id });
+        for (const t of data?.tracks || []) {
+          const k = songKey(t);
+          if (!t.preview || out.length >= need || taken.has(k)) continue;
+          taken.add(k);
+          out.push({ title: t.title, artist: t.artist, art: t.art || '', preview: t.preview, k });
+          bump();
+        }
       }
-      return got;
+      return out;
     };
-    const lists = await Promise.all(ps.map(pickFor));
-    const used = new Set(); const groups = lists.map((l) => l.filter((t) => (used.has(t.k) ? false : used.add(t.k))));
+    const songs = await Promise.all(plans.map(pickFor));
+    const decoys = (s) => {
+      const ma = mainArtist(s.artist); const ct = cleanTitle(s.title);
+      const cands = shuffle(allTracks.filter((t) => cleanTitle(t.title) !== ct));
+      const same = cands.filter((t) => mainArtist(t.artist) === ma);
+      const pick = []; const seenT = new Set([ct]);
+      for (const t of [...same, ...cands]) { const c = cleanTitle(t.title); if (seenT.has(c)) continue; seenT.add(c); pick.push(t.title); if (pick.length === 3) break; }
+      return pick;
+    };
+    const groups = plans.map((plan, gi) => {
+      const list = songs[gi]; const rounds = [];
+      for (const type of plan.types) {
+        if (type === 'playlist') {
+          if (list.length < 4) continue;
+          const cards = list.splice(0, 4);
+          rounds.push({ type, target: plan.p.id, preview: cards[0].preview, cards: cards.map(({ title, artist, art }) => ({ title, artist, art })), keys: cards.map((c) => c.k), by: plan.p.id });
+        } else {
+          const s = list.shift(); if (!s) continue;
+          const own = [...owners.get(s.k)];
+          if (type === 'blind') {
+            const d = decoys(s);
+            if (d.length < 3) { rounds.push({ type: 'who', ...s, owners: own, keys: [s.k], by: plan.p.id }); continue; }
+            const choices = shuffle([s.title, ...d]);
+            rounds.push({ type, ...s, owners: own, choices, answer: choices.indexOf(s.title), keys: [s.k], by: plan.p.id });
+          } else rounds.push({ type: 'who', ...s, owners: own, keys: [s.k], by: plan.p.id });
+        }
+      }
+      return rounds;
+    });
     const queue = [];
     while (groups.some((g) => g.length)) {
       const lap = shuffle(groups.filter((g) => g.length).map((g) => g.shift()));
@@ -458,10 +753,12 @@ async function startGame() {
       queue.push(...lap);
     }
     if (queue.length < 2) throw new Error('few');
-    const q = queue.map((t) => ({ title: t.title, artist: t.artist, art: t.art, preview: t.preview, owners: [...owners.get(t.k)] }));
+    const newUsed = [...used, ...queue.flatMap((q) => q.keys)].slice(-800);
+    const q = queue.map(({ keys, by, k, ...rest }) => rest);
     const ids = ps.map((p) => p.id);
     await sb.from('players').update({ score: 0, last_gain: 0 }).eq('room_code', S.code);
-    await sb.from('rooms').update({ status: 'playing', queue: q, queue_len: q.length, round: newRound(0, q, ids) }).eq('code', S.code);
+    preload(q[0].preview);
+    await sb.from('rooms').update({ status: 'playing', settings: { ...st, used: newUsed }, queue: q, queue_len: q.length, round: newRound(0, q, ids) }).eq('code', S.code);
   } catch (e) {
     console.error(e);
     await sb.from('rooms').update({ status: 'lobby' }).eq('code', S.code);
@@ -470,22 +767,46 @@ async function startGame() {
 }
 function newRound(i, q, ids) {
   const t = q[i];
-  return { i, phase: 'play', t0: Math.round(now() + 4500), dur: (S.room.settings.time || 20) * 1000, ids, track: { title: t.title, artist: t.artist, art: t.art, preview: t.preview } };
+  const base = (S.room.settings.time || 20) * 1000;
+  const r = { i, type: t.type, phase: 'play', t0: Math.round(now() + LEAD_MS), dur: t.type === 'playlist' ? Math.max(base, 16000) : base, ids, track: { preview: t.preview } };
+  if (t.type === 'who') r.owners = t.owners;
+  if (t.type === 'blind') r.choices = t.choices;
+  if (t.type === 'playlist') { r.target = t.target; r.cards = t.cards; }
+  return r;
 }
 async function reveal() {
   if (S.revealing) return; S.revealing = true;
   const rd = S.room.round;
-  const owners = S.room.queue[rd.i].owners;
-  const { data: votes } = await sb.from('votes').select('player_id,guess_id,voted_at').eq('room_code', S.code).eq('round_idx', rd.i);
+  const item = S.room.queue[rd.i];
+  const { data: votes } = await sb.from('votes').select('player_id,guesses,voted_at').eq('room_code', S.code).eq('round_idx', rd.i);
   const { data: ps } = await sb.from('players').select('id,score').eq('room_code', S.code);
+  const vOf = (id) => (votes || []).find((x) => x.player_id === id);
+  const speed = (v) => v ? Math.max(0, Math.min(1, 1 - (Date.parse(v.voted_at) - rd.t0) / rd.dur)) : 0;
+  const owners = rd.type === 'playlist' ? [item.target] : (item.owners || []);
+  const voters = ps.filter((p) => rd.type === 'blind' || !owners.includes(p.id));
   const results = ps.map((p) => {
-    const v = (votes || []).find((x) => x.player_id === p.id);
-    const ok = v && owners.includes(v.guess_id);
-    const speed = v ? Math.max(0, 1 - (Date.parse(v.voted_at) - rd.t0) / rd.dur) : 0;
-    return { id: p.id, guess: v?.guess_id || null, gain: ok ? 100 + Math.round(50 * Math.min(1, speed)) : 0, score: p.score };
+    const v = vOf(p.id); const g = v?.guesses || [];
+    let gain = 0; let role = 'voter'; let ok = false;
+    if (rd.type === 'blind') {
+      ok = g.length && g[0] === item.answer;
+      gain = ok ? 100 + Math.round(50 * speed(v)) : 0;
+    } else if (owners.includes(p.id)) {
+      role = 'owner';
+      const fooled = voters.filter((o) => { const og = vOf(o.id)?.guesses; return og && og.length && !og.includes(p.id); }).length;
+      gain = 25 * fooled;
+    } else if (rd.type === 'playlist') {
+      ok = g[0] === item.target;
+      gain = ok ? 100 + Math.round(60 * speed(v)) : 0;
+    } else {
+      const right = g.filter((x) => owners.includes(x)).length; const wrong = g.length - right;
+      ok = right === owners.length && wrong === 0;
+      gain = Math.max(0, 100 * right - 60 * wrong + (ok ? Math.round(50 * speed(v)) : 0));
+    }
+    return { id: p.id, guesses: g, gain, total: p.score + gain, role, ok: !!ok };
   });
-  await Promise.all(results.map((x) => sb.from('players').update({ score: x.score + x.gain, last_gain: x.gain }).eq('id', x.id)));
-  await sb.from('rooms').update({ round: { ...rd, phase: 'reveal', owners, results: results.map(({ id, guess, gain }) => ({ id, guess, gain })), next: Math.round(now() + 9000) } }).eq('code', S.code);
+  await Promise.all(results.map((x) => sb.from('players').update({ score: x.total, last_gain: x.gain }).eq('id', x.id)));
+  const track = { preview: item.preview, title: item.title, artist: item.artist, art: item.art };
+  await sb.from('rooms').update({ round: { ...rd, phase: 'reveal', owners: rd.type === 'playlist' ? undefined : owners, target: item.target, answer: item.answer, track, results, next: Math.round(now() + REVEAL_MS) } }).eq('code', S.code);
 }
 async function advance() {
   if (S.advancing || !S.isHost) return; S.advancing = true;
@@ -494,7 +815,7 @@ async function advance() {
   else await sb.from('rooms').update({ round: newRound(rd.i + 1, r.queue, rd.ids) }).eq('code', S.code);
 }
 async function replay() {
-  const b = $('again'); busy(b, true, '…');
+  const b = $('again'); busy(b, true, '<span class="spinner"></span>');
   await sb.from('votes').delete().eq('room_code', S.code);
   await sb.from('players').update({ score: 0, last_gain: 0 }).eq('room_code', S.code);
   await sb.from('rooms').update({ status: 'lobby', round: null, queue: null, queue_len: 0 }).eq('code', S.code);
@@ -504,19 +825,19 @@ setInterval(() => {
   if (!S.isHost || r?.status !== 'playing' || !r.round) return;
   const rd = r.round; const t = now();
   if (rd.phase === 'play' && !S.revealing) {
-    const voters = new Set(S.votes.map((v) => v.player_id));
-    const all = S.players.length > 0 && S.players.every((p) => voters.has(p.id));
-    if (t > rd.t0 + rd.dur || (all && t > rd.t0 + 1500)) reveal();
+    const done = new Set(S.votes.map((v) => v.player_id));
+    const vs = voterIds(rd);
+    const all = vs.length > 0 && vs.every((id) => done.has(id));
+    if (t > rd.t0 + rd.dur || (all && t > rd.t0 + 1200)) reveal();
   } else if (rd.phase === 'reveal' && t > rd.next) advance();
-}, 400);
+}, 300);
 
-// ---------- boot ----------
+// ================= boot =================
 const qs = new URLSearchParams(location.search).get('code');
 if (qs) {
   $('jCode').value = qs.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4);
   history.replaceState(null, '', location.pathname + (SLOT !== 'or:' ? '?slot=' + SLOT.slice(2, -1) : ''));
   show('join');
-  if (!$('jName').value) $('jName').focus();
 } else {
   const saved = store.get('room');
   if (saved) {
