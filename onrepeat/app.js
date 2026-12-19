@@ -5,10 +5,10 @@ const SB_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJ
 const sb = supabase.createClient(SB_URL, SB_KEY, { auth: { persistSession: false } });
 const COLORS = ['#ffd23f', '#ff6fb5', '#5cc8ff', '#7ef29a', '#ff8f3f', '#b79cff', '#ff5d5d', '#ffffff', '#3df5e8', '#d4ff3a', '#ffb3d9', '#9ad0ff'];
 const MODES = {
-  mix: { name: 'Mix', ic: '🎲', bg: 'var(--lime)' },
-  who: { name: 'Qui écoute ?', ic: '👀', bg: 'var(--pink)' },
-  blind: { name: 'Blind test', ic: '⚡', bg: 'var(--sky)' },
-  playlist: { name: 'Playlist mystère', ic: '🕵️', bg: 'var(--tang)' },
+  mix: { name: 'Mix', ic: '🎲', bg: '#2ee6a8' },
+  who: { name: 'Qui écoute ?', ic: '👀', bg: '#ff5e7e' },
+  blind: { name: 'Blind test', ic: '⚡', bg: '#4da3ff' },
+  playlist: { name: 'Playlist mystère', ic: '🕵️', bg: '#ffb547' },
 };
 const REVEAL_MS = 10000;
 const LEAD_MS = 6200;
@@ -402,7 +402,7 @@ function onRoom() {
 }
 function render() {
   const r = S.room; if (!r || !S.code) return;
-  if (r.status === 'lobby') { stopAudio(); setMode('home'); ambient(null); Object.assign(S, { lastKey: '', myVotes: {}, endKey: '', revealDrawn: null, revealingFor: null, advancingFor: null }); renderLobby(); show('lobby'); return; }
+  if (r.status === 'lobby') { stopAudio(); setMode(r.settings?.mode || 'home'); ambient(null); Object.assign(S, { lastKey: '', myVotes: {}, endKey: '', revealDrawn: null, revealingFor: null, advancingFor: null }); renderLobby(); show('lobby'); return; }
   if (r.status === 'preparing') { setMode('home'); renderLoad(); show('load'); return; }
   keepAwake(true);
   if (r.status === 'ended') { setMode('home'); ambient(null); renderEnd(); return; }
