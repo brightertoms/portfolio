@@ -20,6 +20,7 @@ const store = {
   set(k, v) { try { v == null ? localStorage.removeItem(SLOT + k) : localStorage.setItem(SLOT + k, v); } catch { } },
 };
 const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); }));
+let myAvatar = store.get('avatar');
 let pid = store.get('pid');
 if (!pid) { pid = uuid(); store.set('pid', pid); }
 
@@ -27,7 +28,8 @@ const S = { screen: 'home', code: null, room: null, players: [], votes: [], isHo
 const now = () => Date.now() + S.offset;
 const color = (p) => COLORS[(p?.color ?? 0) % COLORS.length];
 const initial = (n) => esc((n || '?').trim().charAt(0).toUpperCase());
-const av = (p, cls = '', img = true) => `<span class="av ${cls}" style="background:${color(p)}">${img && p?.playlist?.cover ? `<img src="${esc(p.playlist.cover)}" alt="" loading="lazy">` : initial(p?.name)}</span>`;
+const AV = {}; // player id -> { v, url } : profile photos, loaded once
+const av = (p, cls = '') => { const u = p?.id === pid ? (myAvatar || AV[p?.id]?.url) : AV[p?.id]?.url; return `<span class="av ${cls}" style="background:${color(p)}">${u && /^data:image\/jpeg;base64,/.test(u) ? `<img src="${u}" alt="">` : initial(p?.name)}</span>`; };
 const online = (id) => !S.online || !S.online.size || S.online.has(id);
 const byId = (id) => S.players.find((p) => p.id === id);
 const shuffle = (a) => { for (let i = a.length - 1; i > 0; i--) { const j = Math.random() * (i + 1) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; };
@@ -210,10 +212,21 @@ async function refreshRoom() {
   S.room = data; onRoom();
 }
 async function refreshPlayers() {
-  const { data, error } = await sb.from('players').select('id,name,color,playlist,score,last_gain,joined_at').eq('room_code', S.code).order('joined_at');
+  const { data, error } = await sb.from('players').select('id,name,color,playlist,score,last_gain,joined_at,avatar_v').eq('room_code', S.code).order('joined_at');
   if (error || !S.code) return;
   S.players = data;
+  loadAvatars();
   if (!data.some((p) => p.id === pid)) { toast('Tu n\'es plus dans la partie'); return exitRoom(); }
+  render();
+}
+async function loadAvatars() {
+  const need = S.players.filter((p) => p.avatar_v && AV[p.id]?.v !== p.avatar_v).map((p) => p.id);
+  if (!need.length || S.loadingAv) return;
+  S.loadingAv = true;
+  try {
+    const { data } = await sb.from('players').select('id,avatar,avatar_v').in('id', need);
+    (data || []).forEach((r) => { AV[r.id] = { v: r.avatar_v, url: r.avatar }; });
+  } finally { S.loadingAv = false; }
   render();
 }
 async function refreshVotes() {
@@ -306,7 +319,7 @@ $('doCreate').onclick = async () => {
       if (!error) code = c; else if (error.code !== '23505') throw error;
     }
     if (!code) throw new Error('code');
-    const { error } = await sb.from('players').upsert({ id: pid, room_code: code, name, color: 0, playlist: null, tracks: null, score: 0, last_gain: 0, joined_at: new Date().toISOString() });
+    const { error } = await sb.from('players').upsert({ id: pid, room_code: code, name, color: 0, playlist: null, tracks: null, score: 0, last_gain: 0, joined_at: new Date().toISOString(), avatar: myAvatar, avatar_v: myAvatar ? Date.now() : null });
     if (error) throw error;
     await enterRoom(code);
   } catch (e) {
@@ -330,11 +343,11 @@ $('doJoin').onclick = async () => {
     if (ps.length >= 12 && !me) return setErr('jErr', 'La partie est pleine (12 joueurs max)');
     if (!me && ps.some((p) => p.name.toLowerCase() === name.toLowerCase())) return setErr('jErr', 'Ce prénom est déjà pris dans la partie');
     if (me) {
-      await sb.from('players').update({ name }).eq('id', pid);
+      await sb.from('players').update(myAvatar ? { name, avatar: myAvatar, avatar_v: Date.now() } : { name }).eq('id', pid);
     } else {
       const used = new Set(ps.map((p) => p.color));
       let c = 0; while (used.has(c) && c < COLORS.length) c++;
-      const { error } = await sb.from('players').upsert({ id: pid, room_code: code, name, color: c % COLORS.length, playlist: null, tracks: null, score: 0, last_gain: 0, joined_at: new Date().toISOString() });
+      const { error } = await sb.from('players').upsert({ id: pid, room_code: code, name, color: c % COLORS.length, playlist: null, tracks: null, score: 0, last_gain: 0, joined_at: new Date().toISOString(), avatar: myAvatar, avatar_v: myAvatar ? Date.now() : null });
       if (error) throw error;
     }
     await enterRoom(code);
@@ -358,6 +371,39 @@ $('invite').onclick = async () => {
   if (navigator.share) { try { await navigator.share({ title: 'On Repeat', text, url }); return; } catch (e) { if (e.name === 'AbortError') return; } }
   try { await navigator.clipboard.writeText(url); toast('Lien copié !'); } catch { toast('Code : ' + S.code); }
 };
+
+// ================= profile photo =================
+let pickCb = null;
+function showPick() { ['cPickImg', 'jPickImg'].forEach((id) => { const el = $(id); if (el) el.innerHTML = myAvatar ? `<img src="${myAvatar}" alt="">` : '📷'; }); }
+function pickPhoto(cb) { pickCb = cb || null; const i = $('photoIn'); i.value = ''; i.click(); }
+async function shrink(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = url; });
+    const N = 192; const c = document.createElement('canvas'); c.width = c.height = N;
+    const s = Math.min(img.naturalWidth, img.naturalHeight);
+    c.getContext('2d').drawImage(img, (img.naturalWidth - s) / 2, (img.naturalHeight - s) / 2, s, s, 0, 0, N, N);
+    return c.toDataURL('image/jpeg', 0.8);
+  } finally { URL.revokeObjectURL(url); }
+}
+$('photoIn').addEventListener('change', async (e) => {
+  const f = e.target.files?.[0]; if (!f) return;
+  try {
+    const url = await shrink(f);
+    myAvatar = url; store.set('avatar', url); showPick(); buzz(15);
+    if (pickCb) await pickCb(url);
+  } catch { toast('Cette photo ne passe pas, essaie une autre'); }
+});
+$('cPick').onclick = () => pickPhoto();
+$('jPick').onclick = () => pickPhoto();
+$('meCard').addEventListener('click', (e) => {
+  if (!e.target.closest('#lPick')) return;
+  pickPhoto(async (url) => {
+    await sb.from('players').update({ avatar: url, avatar_v: Date.now() }).eq('id', pid);
+    $('meCard')._h = null; S.mineKey = null; refreshPlayers(); toast('Photo mise à jour');
+  });
+});
+showPick();
 
 // ================= playlist =================
 const ERRS = {
@@ -420,6 +466,7 @@ function render() {
 
 function renderLobby() {
   const me = byId(pid);
+  setHTML($('meCard'), `<button class="avpick" id="lPick" aria-label="Changer ma photo">${myAvatar ? `<img src="${myAvatar}" alt="">` : '<span>📷</span>'}</button><div><b>${esc(me?.name || '')}</b><small>${myAvatar ? 'Touche ta photo pour la changer' : 'Ajoute ta photo, elle s\'affiche sur le tel des autres'}</small></div>`);
   const mk = me ? JSON.stringify(me.playlist) : '';
   if (mk !== S.mineKey) {
     S.mineKey = mk;

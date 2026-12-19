@@ -128,6 +128,7 @@ button{cursor:pointer;border:0;background:none;touch-action:manipulation;user-se
 </style>
 <section class="screen" id="s-create">
   <div class="top"><button class="back" data-back aria-label="Retour">←</button><h2 style="font-size:19px">Nouvelle partie</h2><span style="width:40px"></span></div>
+  <div class="pick"><button class="avpick" id="cPick" aria-label="Choisir ma photo"><span id="cPickImg">📷</span></button><div><b>Ta photo</b><small>Elle s'affiche sur le tel des autres</small></div></div>
   <div class="field"><label for="cName">Ton prénom</label><input class="input" id="cName" maxlength="16" autocomplete="nickname" placeholder="Tom"></div>
   <div class="opt"><span class="lab">Mode de jeu</span>
     <div class="modes" id="modes">
@@ -146,11 +147,21 @@ button{cursor:pointer;border:0;background:none;touch-action:manipulation;user-se
 
 <!-- JOIN -->
 <style>
+.pick{display:flex;align-items:center;gap:14px}
+.avpick{width:64px;height:64px;border-radius:50%;background:var(--glass2);display:grid;place-items:center;font-size:24px;overflow:hidden;flex:none;box-shadow:0 0 0 2px var(--bg),0 0 0 3.5px var(--acc);transition:transform .2s var(--spring)}
+.avpick:active{transform:scale(.92)}
+.avpick span{width:100%;height:100%;display:grid;place-items:center}
+.avpick img{width:100%;height:100%;object-fit:cover;display:block}
+.pick b,.mecard b{display:block;font-weight:700}
+.pick small,.mecard small{display:block;font-size:13px;color:var(--soft);font-weight:500}
+.mecard{padding:12px 14px;display:flex;align-items:center;gap:14px}
+.mecard .avpick{width:52px;height:52px}
 .codein{text-align:center;font-size:40px;font-weight:800;letter-spacing:.3em;text-transform:uppercase;min-height:84px;padding-left:.3em}
 </style>
 <section class="screen" id="s-join">
   <div class="top"><button class="back" data-back aria-label="Retour">←</button><h2 style="font-size:19px">Rejoindre</h2><span style="width:40px"></span></div>
   <div class="field"><label for="jCode">Code de la partie</label><input class="input codein" id="jCode" maxlength="4" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="ABCD"></div>
+  <div class="pick"><button class="avpick" id="jPick" aria-label="Choisir ma photo"><span id="jPickImg">📷</span></button><div><b>Ta photo</b><small>Elle s'affiche sur le tel des autres</small></div></div>
   <div class="field"><label for="jName">Ton prénom</label><input class="input" id="jName" maxlength="16" autocomplete="nickname" placeholder="Ton prénom"></div>
   <div class="err" id="jErr"></div>
   <button class="btn main" id="doJoin" style="margin-top:auto">Rejoindre</button>
@@ -191,6 +202,7 @@ button{cursor:pointer;border:0;background:none;touch-action:manipulation;user-se
   <div class="top"><button class="back" id="leave" aria-label="Quitter">✕</button><h2 style="font-size:19px">Salle d'attente</h2><span style="width:40px"></span></div>
   <div class="card codebox"><div><div class="k">Code de la partie</div><div class="c" id="lCode"></div></div><button class="share" id="invite">Inviter</button></div>
   <div class="modebar" id="lMode"></div>
+  <div class="card mecard" id="meCard"></div>
   <div class="card mine" id="mine"></div>
   <div>
     <h3 style="font-size:20px;margin-bottom:4px">Joueurs <span class="muted" style="font-weight:600" id="lCount"></span></h3>
@@ -386,10 +398,11 @@ button{cursor:pointer;border:0;background:none;touch-action:manipulation;user-se
     <button class="btn main" id="unlockBtn" style="width:100%">Activer le son</button>
   </div>
 </div>
+<input type="file" id="photoIn" accept="image/*" hidden>
 <div class="toast" id="toast"></div>
 <div class="conf" id="conf"></div>
 
 <script src="supabase.js"></script>
-<script src="app.js?v=12"></script>
+<script src="app.js?v=13"></script>
 </body>
 </html>
