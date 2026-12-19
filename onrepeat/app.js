@@ -292,6 +292,8 @@ function exitRoom() {
 // ================= home / create / join =================
 const settings = { mode: 'mix', per: 10, time: 20, audio: 'all' };
 try { Object.assign(settings, JSON.parse(store.get('settings') || '{}')); } catch { }
+if (settings.mode === 'playlist') settings.mode = 'intrus'; // Playlist mystère was replaced by L'intrus
+if (settings.mode !== 'mix' && !MODES[settings.mode]) settings.mode = 'mix';
 // reflect saved settings on the create screen
 document.querySelectorAll('#modes .mode').forEach((x) => x.classList.toggle('on', x.dataset.v === settings.mode));
 document.querySelectorAll('#s-create .seg').forEach((seg) => seg.querySelectorAll('button').forEach((b) => b.classList.toggle('on', b.dataset.v === String(settings[seg.dataset.set]))));
