@@ -34,7 +34,9 @@ const online = (id) => !S.online || !S.online.size || S.online.has(id);
 const byId = (id) => S.players.find((p) => p.id === id);
 const shuffle = (a) => { for (let i = a.length - 1; i > 0; i--) { const j = Math.random() * (i + 1) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; };
 const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
-const names = (ids) => ids.map((id) => byId(id)?.name).filter(Boolean).map(esc).join(', ');
+const NM = {}; // id -> name, kept even after a player leaves
+const nameOf = (id) => byId(id)?.name || NM[id];
+const names = (ids) => ids.map(nameOf).filter(Boolean).map(esc).join(', ');
 
 // Same song = same title + same main artist, whatever the album or version.
 const cleanTitle = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
@@ -215,6 +217,7 @@ async function refreshPlayers() {
   const { data, error } = await sb.from('players').select('id,name,color,playlist,score,last_gain,joined_at,avatar_v').eq('room_code', S.code).order('joined_at');
   if (error || !S.code) return;
   S.players = data;
+  data.forEach((p) => (NM[p.id] = p.name));
   loadAvatars();
   if (!data.some((p) => p.id === pid)) { toast('Tu n\'es plus dans la partie'); return exitRoom(); }
   render();
@@ -254,7 +257,9 @@ function subscribe() {
 }
 async function enterRoom(code) {
   S.code = code; store.set('room', code);
-  Object.assign(S, { lastKey: '', mineKey: null, revealing: false, advancing: false, revealDrawn: null, endKey: '' });
+  Object.assign(S, { lastKey: '', mineKey: null, revealing: false, advancing: false, revealDrawn: null, endKey: '', revealingFor: null, advancingFor: null, ready: [], votes: [], myVotes: {}, online: null, hostGone: 0, hostKnown: false, clip: false });
+  $('lFoot')._h = null; $('meCard')._h = null;
+  guard();
   await syncClock();
   await refreshRoom();
   if (!S.code) return;
@@ -263,9 +268,10 @@ async function enterRoom(code) {
 }
 function exitRoom() {
   if (S.channel) sb.removeChannel(S.channel);
-  clearInterval(S.poll);
-  stopAudio(); keepAwake(false);
-  Object.assign(S, { code: null, room: null, players: [], votes: [], channel: null, isHost: false, lastKey: '', mineKey: null });
+  clearInterval(S.poll); clearTimeout(plT);
+  stopAudio(); keepAwake(false); closeSheet();
+  $('unlock').classList.remove('on');
+  Object.assign(S, { code: null, room: null, players: [], votes: [], ready: [], channel: null, online: null, isHost: false, lastKey: '', mineKey: null, revealingFor: null, advancingFor: null, revealDrawn: null, endKey: '', hostGone: 0, hostKnown: false, clip: false });
   ambient(null);
   store.set('room', null);
   setMode('home');
@@ -298,8 +304,10 @@ $('modes').addEventListener('click', (e) => {
 addEventListener('resize', () => document.querySelectorAll('.seg').forEach(placePill));
 perHint();
 $('cName').value = $('jName').value = store.get('name') || '';
-$('goCreate').onclick = () => { setErr('cErr'); show('create'); requestAnimationFrame(() => document.querySelectorAll('#s-create .seg').forEach(placePill)); };
-$('goJoin').onclick = () => { setErr('jErr'); show('join'); };
+$('goCreate').onclick = () => { setErr('cErr'); show('create'); guard(); requestAnimationFrame(() => document.querySelectorAll('#s-create .seg').forEach(placePill)); };
+$('goJoin').onclick = () => { setErr('jErr'); show('join'); guard(); };
+$('cName').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('doCreate').click(); });
+['jCode', 'jName'].forEach((id) => $(id).addEventListener('keydown', (e) => { if (e.key === 'Enter') $('doJoin').click(); }));
 document.querySelectorAll('[data-back]').forEach((b) => (b.onclick = () => show('home')));
 $('jCode').addEventListener('input', (e) => { e.target.value = e.target.value.toUpperCase().replace(/[^A-Z]/g, ''); });
 
@@ -356,15 +364,69 @@ $('doJoin').onclick = async () => {
   } finally { busy(btn, false, 'Rejoindre'); }
 };
 
-$('leave').onclick = async () => {
-  const code = S.code;
-  if (S.isHost) {
-    const other = S.players.find((p) => p.id !== pid);
-    if (other) await sb.from('rooms').update({ host_id: other.id }).eq('code', code);
-  }
-  await sb.from('players').delete().eq('id', pid);
-  exitRoom();
-};
+// ================= sheet (confirmations) =================
+function openSheet(html, bind) {
+  $('shBody').innerHTML = `${html}<button class="btn ghost" data-close>${'Annuler'}</button>`;
+  const sh = $('sheet'); sh.classList.add('on'); sh.setAttribute('aria-hidden', 'false');
+  if (bind) bind($('shBody'));
+  buzz(8);
+}
+function closeSheet() { const sh = $('sheet'); sh.classList.remove('on'); sh.setAttribute('aria-hidden', 'true'); }
+$('sheet').addEventListener('click', (e) => { if (e.target.closest('[data-close]')) closeSheet(); });
+addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
+
+// ================= leaving =================
+function askLeave() {
+  if (!S.code || !S.room) return;
+  const st = S.room.status;
+  const others = S.players.filter((p) => p.id !== pid);
+  let sub = st === 'lobby' ? 'Ta playlist sera retirée de la salle.' : st === 'ended' ? '' : 'Tu perds tes points et tu ne pourras plus revenir dans cette partie.';
+  if (S.isHost && others.length) sub += (sub ? ' ' : '') + 'Quelqu\'un d\'autre deviendra l\'hôte.';
+  const stop = S.isHost && st === 'playing' ? '<button class="btn ghost" id="shStop">Arrêter la partie pour tout le monde</button>'
+    : S.isHost && st === 'preparing' ? '<button class="btn ghost" id="shStop">Annuler et revenir à la salle</button>' : '';
+  openSheet(`<h3>Quitter la partie ?</h3>${sub ? `<p>${sub}</p>` : ''}<button class="btn danger" id="shLeave">Quitter</button>${stop}`, (b) => {
+    b.querySelector('#shLeave').onclick = leaveRoom;
+    const s = b.querySelector('#shStop'); if (s) s.onclick = stopGame;
+  });
+}
+async function leaveRoom() {
+  const code = S.code; if (!code) return;
+  const wasHost = S.room?.host_id === pid; const status = S.room?.status;
+  const others = S.players.filter((p) => p.id !== pid);
+  const next = others.find((p) => online(p.id)) || others[0];
+  exitRoom(); // the screen changes right away, the clean-up runs behind
+  toast('Tu as quitté la partie');
+  try {
+    if (wasHost && next) await sb.from('rooms').update({ host_id: next.id }).eq('code', code).eq('host_id', pid);
+    if (wasHost && status === 'preparing') await sb.from('rooms').update({ status: 'lobby', round: null, queue: null, queue_len: 0 }).eq('code', code).eq('status', 'preparing');
+    await sb.from('players').delete().eq('id', pid).eq('room_code', code);
+    if (!others.length) await sb.from('rooms').delete().eq('code', code); // last one out closes the room
+  } catch (e) { console.error(e); }
+}
+async function stopGame() {
+  closeSheet();
+  const st = S.room?.status;
+  if (st === 'preparing') { S.prepCancel = true; await sb.from('rooms').update({ status: 'lobby', round: null, queue: null, queue_len: 0 }).eq('code', S.code).eq('status', 'preparing'); }
+  else if (st === 'playing') { stopAudio(); await sb.from('rooms').update({ status: 'ended' }).eq('code', S.code).eq('status', 'playing'); }
+}
+$('leave').onclick = askLeave;
+document.querySelectorAll('[data-quit]').forEach((b) => (b.onclick = askLeave));
+
+// host removes a player (someone who closed the app in the waiting room, for example)
+$('plist').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-kick]'); if (!b || !S.isHost) return;
+  const id = b.dataset.kick; const nm = esc(nameOf(id) || 'ce joueur');
+  openSheet(`<h3>Retirer ${nm} ?</h3><p>${nm} sort de la salle. Il pourra revenir avec le code.</p><button class="btn danger" id="shKick">Retirer</button>`, (box) => {
+    box.querySelector('#shKick').onclick = async () => { closeSheet(); await sb.from('players').delete().eq('id', id).eq('room_code', S.code); refreshPlayers(); };
+  });
+});
+
+// phone "back" gesture: never drop out of a game by accident
+function guard() { if (!history.state?.g) history.pushState({ g: 1 }, ''); }
+addEventListener('popstate', () => {
+  if (S.code) { guard(); if ($('sheet').classList.contains('on')) closeSheet(); else askLeave(); }
+  else if (S.screen === 'create' || S.screen === 'join') show('home');
+});
 $('invite').onclick = async () => {
   const url = location.origin + location.pathname + '?code=' + S.code;
   const text = `Rejoins ma partie On Repeat avec le code ${S.code} 🎧`;
@@ -443,7 +505,10 @@ async function removePlaylist() {
 
 // ================= rendering =================
 function onRoom() {
+  const was = S.isHost;
   S.isHost = S.room.host_id === pid;
+  if (S.hostKnown && !was && S.isHost) { toast('Tu es maintenant l\'hôte 👑'); $('lFoot')._h = null; S.endKey = ''; }
+  S.hostKnown = true;
   render();
 }
 function render() {
@@ -483,14 +548,14 @@ function renderLobby() {
   if ($('lCode')._c !== S.code) { $('lCode')._c = S.code; $('lCode').innerHTML = [...S.code].map((c, i) => `<span style="--i:${i}">${c}</span>`).join(''); }
   const st = S.room.settings || {};
   const m = MODES[st.mode || 'who'];
-  const ready = S.players.filter((p) => p.playlist);
+  const ready = S.players.filter((p) => p.playlist && online(p.id));
   const total = Math.min(120, (st.per || 10) * Math.max(ready.length, 1));
   setHTML($('lMode'), `<span class="chip" style="background:${m.bg}">${m.ic} ${m.name}</span><span>${st.per} par joueur · ${st.time} s${st.audio === 'host' ? ' · son chez l\'hôte' : ''}</span>`);
   $('lCount').textContent = `· ${S.players.length}`;
-  keyed($('plist'), S.players, (p) => p.id, (p) => `<div class="pitem">${av(p)}<div class="n">${esc(p.name)}${p.id === pid ? ' <span class="muted small">(toi)</span>' : ''}${p.id === S.room.host_id ? '<span class="crown">HÔTE</span>' : ''}</div><div class="st ${p.playlist ? 'ok' : ''}">${p.playlist ? `${p.playlist.count} sons` : '<span class="dots">choisit sa playlist</span>'}</div></div>`);
+  keyed($('plist'), S.players, (p) => p.id, (p) => { const off = !online(p.id); return `<div class="pitem ${off ? 'off' : ''}">${av(p)}<div class="n">${esc(p.name)}${p.id === pid ? ' <span class="muted small">(toi)</span>' : ''}${p.id === S.room.host_id ? '<span class="crown">HÔTE</span>' : ''}</div><div class="st ${off ? 'offl' : p.playlist ? 'ok' : ''}">${off ? 'hors ligne' : p.playlist ? `${p.playlist.count} sons` : '<span class="dots">choisit sa playlist</span>'}</div>${S.isHost && p.id !== pid ? `<button class="kick" data-kick="${p.id}" aria-label="Retirer ${esc(p.name)}">✕</button>` : ''}</div>`; });
   if (S.isHost) {
     const ok = ready.length >= 2;
-    setHTML($('lFoot'), `<p class="small" style="text-align:center;margin:0;font-weight:700">${ok ? `≈ ${total} manches${ready.length < S.players.length ? ' · ceux sans playlist joueront quand même' : ''}` : 'Il faut au moins 2 joueurs avec une playlist.'}</p><button class="btn main" id="start" ${ok ? '' : 'disabled'}>Lancer la partie</button>`);
+    setHTML($('lFoot'), `<p class="small" style="text-align:center;margin:0;font-weight:700">${ok ? `≈ ${total} manches${ready.length < S.players.length ? ' · ceux sans playlist votent quand même' : ''}` : 'Il faut au moins 2 joueurs connectés avec une playlist.'}</p><button class="btn main" id="start" ${ok && !S.preparingHere ? '' : 'disabled'}>Lancer la partie</button>`);
   } else {
     setHTML($('lFoot'), `<div class="wait"><span class="dots">En attente de l'hôte</span></div>`);
   }
@@ -609,20 +674,22 @@ function renderReveal() {
     ambient(pl ? rd.cards?.[0]?.art : rd.track?.art);
     $('rLabel').innerHTML = rd.track?.art ? `<img src="${esc(rd.track.art)}" alt="">` : 'ON<br>REPEAT';
     $('rTitle').textContent = pl ? '' : shortTitle(rd.track?.title); $('rArtist').textContent = pl ? '' : (rd.track?.artist || '');
-    $('rWho').textContent = pl ? 'C\'était la playlist de' : type === 'blind' ? 'Le son de' : 'C\'était dans la playlist de';
-    const owners = (pl ? [rd.target] : (rd.owners || [])).map((id) => byId(id) || { name: '?', color: 0 });
+    const ownIds = (pl ? [rd.target] : (rd.owners || [])).filter(Boolean);
+    $('rWho').textContent = rd.void ? `${(rd.gone || []).join(', ') || 'Le joueur'} a quitté la partie` : !ownIds.length ? '' : pl ? 'C\'était la playlist de' : type === 'blind' ? 'Le son de' : 'C\'était dans la playlist de';
+    const owners = rd.void ? [] : ownIds.map((id) => byId(id) || { id, name: nameOf(id) || '?', color: 0 });
     $('rOwners').innerHTML = owners.map((p, i) => `<span class="owner" style="background:${color(p)};--i:${i}">${av(p)}${esc(p.name)}</span>`).join('');
     document.querySelectorAll('#s-reveal .song .ti, #s-reveal .song .ar, #rWho, #rRes').forEach((el) => { el.style.animation = 'none'; void el.offsetWidth; el.style.animation = ''; });
     const mb = $('rMine');
     mb.className = 'mybanner';
     let good = false;
-    if (myRes?.role === 'owner') { mb.textContent = myRes.gain ? `Bien caché ! +${myRes.gain}` : 'Grillé 😅'; good = myRes.gain > 0; }
+    if (rd.void) mb.textContent = 'Manche annulée';
+    else if (myRes?.role === 'owner') { mb.textContent = myRes.gain ? `Bien caché ! +${myRes.gain}` : 'Grillé 😅'; good = myRes.gain > 0; }
     else if (myRes?.gain > 0) { mb.textContent = myRes.ok ? (type === 'blind' ? `Trouvé ! +${myRes.gain}` : `Bien vu ! +${myRes.gain}`) : `Presque… +${myRes.gain}`; good = true; }
     else if (myRes?.guesses?.length) mb.textContent = 'Raté…';
     else mb.textContent = 'Trop lent !';
     if (good) mb.classList.add('good');
     void mb.offsetWidth; mb.classList.add('go');
-    setTimeout(() => { if (good) { sfx('good'); buzz([20, 40, 30]); if (myRes.ok || myRes.role === 'owner') confetti(34); } else if (myRes) sfx('bad'); }, 550);
+    if (!rd.void) setTimeout(() => { if (good) { sfx('good'); buzz([20, 40, 30]); if (myRes.ok || myRes.role === 'owner') confetti(34); } else if (myRes) sfx('bad'); }, 550);
     const rows = res.map((x) => ({ ...x, p: byId(x.id), before: (x.total ?? 0) - x.gain })).filter((x) => x.p);
     const before = rows.slice().sort((a, b) => b.before - a.before);
     const box = $('rRes');
@@ -686,7 +753,7 @@ function renderEnd() {
   $('eList').innerHTML = ps.map((p, i) => `<div class="ritem ${p.id === pid ? 'me' : ''}"><span class="rk">${i + 1}</span>${av(p)}<div>${esc(p.name)}${p.id === pid ? ' <span class="muted small">(toi)</span>' : ''}</div><span class="tot" style="margin-left:auto">${p.score}</span></div>`).join('');
   $('eFoot').innerHTML = (S.isHost ? `<button class="btn main" id="again">Rejouer</button>` : `<div class="wait">L'hôte peut relancer une partie</div>`) + `<button class="btn ghost" id="quit">Quitter</button>`;
   if (S.isHost) $('again').onclick = replay;
-  $('quit').onclick = () => $('leave').click();
+  $('quit').onclick = leaveRoom;
   if (firstTime) {
     show('end');
     setTimeout(() => { sfx('win'); confetti(ps[0]?.id === pid ? 110 : 60); buzz([30, 60, 30]); }, 2300);
@@ -769,17 +836,20 @@ function roundTypes(mode, n) {
   return shuffle(out);
 }
 async function startGame() {
-  if (S.starting || S.room?.status !== 'lobby') return;
-  S.starting = true; setTimeout(() => (S.starting = false), 5000);
+  if (S.preparingHere || S.room?.status !== 'lobby') return;
+  S.preparingHere = true; S.prepCancel = false;
   const btn = $('start'); busy(btn, true, '<span class="spinner"></span>'); $('lFoot')._h = null;
   const st = S.room.settings;
   const mode = st.mode || 'who';
-  await sb.from('votes').delete().eq('room_code', S.code);
-  await sb.from('rooms').update({ status: 'preparing', round: null, queue: null }).eq('code', S.code);
+  const code = S.code;
+  await sb.from('votes').delete().eq('room_code', code);
+  const { data: claimed } = await sb.from('rooms').update({ status: 'preparing', round: { prep: Math.round(now()) }, queue: null }).eq('code', code).eq('status', 'lobby').select('code');
+  if (!claimed?.length) { S.preparingHere = false; return; }
   $('loadTxt').textContent = 'On prépare les sons'; $('loadBar').style.width = '4%';
   try {
     const { data: pl } = await sb.from('players').select('id,name,tracks').eq('room_code', S.code);
-    const ps = pl.filter((p) => p.tracks?.length);
+    const ps = pl.filter((p) => p.tracks?.length && online(p.id)); // phones that closed the app don't bring their songs
+    if (ps.length < 2) throw new Error('players');
     const per = Math.max(1, Math.min(st.per || 10, Math.floor(120 / ps.length)));
     const used = new Set(st.used || []);
     // who owns which song (same title + main artist = same song)
@@ -864,20 +934,24 @@ async function startGame() {
     const newUsed = [...used, ...queue.flatMap((q) => q.keys)].slice(-800);
     const q = queue.map(({ keys, by, k, ...rest }) => rest);
     const ids = ps.map((p) => p.id);
-    await sb.from('players').update({ score: 0, last_gain: 0 }).eq('room_code', S.code);
+    if (S.prepCancel || S.code !== code) return;
+    await sb.from('players').update({ score: 0, last_gain: 0 }).eq('room_code', code);
     preload(q[0].preview);
-    await sb.from('rooms').update({ status: 'playing', settings: { ...st, used: newUsed }, queue: q, queue_len: q.length, round: newRound(0, q, ids) }).eq('code', S.code);
+    await sb.from('rooms').update({ status: 'playing', settings: { ...st, used: newUsed }, queue: q, queue_len: q.length, round: newRound(0, q, ids) }).eq('code', code).eq('status', 'preparing');
   } catch (e) {
     console.error(e);
-    await sb.from('rooms').update({ status: 'lobby' }).eq('code', S.code);
-    toast('Impossible de préparer les sons, réessaie');
-  }
+    if (S.code === code && !S.prepCancel) {
+      await sb.from('rooms').update({ status: 'lobby', round: null }).eq('code', code).eq('status', 'preparing');
+      toast(e.message === 'players' ? 'Il faut au moins 2 joueurs connectés avec une playlist' : e.message === 'few' ? 'Pas assez d\'extraits dispo, ajoutez d\'autres playlists' : 'Impossible de préparer les sons, réessaie');
+    }
+  } finally { S.preparingHere = false; if (S.code === code) { $('lFoot')._h = null; if (S.room?.status === 'lobby') renderLobby(); } }
 }
 function newRound(i, q, ids) {
   const t = q[i];
   const base = (S.room.settings.time || 20) * 1000;
-  const r = { i, type: t.type, phase: 'play', t0: Math.round(now() + LEAD_MS), dur: t.type === 'playlist' ? Math.max(base, 16000) : base, ids, track: { preview: t.preview } };
-  if (t.type === 'who') r.owners = t.owners;
+  const here = (id) => !S.players.length || !!byId(id);
+  const r = { i, type: t.type, phase: 'play', t0: Math.round(now() + LEAD_MS), dur: t.type === 'playlist' ? Math.max(base, 16000) : base, ids: ids.filter(here), track: { preview: t.preview } };
+  if (t.type === 'who') r.owners = (t.owners || []).filter(here);
   if (t.type === 'blind') r.choices = t.choices;
   if (t.type === 'playlist') { r.target = t.target; r.cards = t.cards; }
   return r;
@@ -886,17 +960,21 @@ async function reveal(i) {
   if (S.revealingFor === i) return; S.revealingFor = i;
   try {
     const rd = S.room.round; if (rd.i !== i || rd.phase !== 'play') return;
-    const item = S.room.queue[rd.i];
+    const item = S.room.queue?.[rd.i]; if (!item) return;
     const { data: votes } = await sb.from('votes').select('player_id,guesses,voted_at').eq('room_code', S.code).eq('round_idx', rd.i);
     const { data: ps } = await sb.from('players').select('id,score').eq('room_code', S.code);
     const vOf = (id) => (votes || []).find((x) => x.player_id === id);
     const speed = (v) => v ? Math.max(0, Math.min(1, 1 - (Date.parse(v.voted_at) - rd.t0) / rd.dur)) : 0;
-    const owners = rd.type === 'playlist' ? [item.target] : (item.owners || []);
+    const present = new Set((ps || []).map((p) => p.id));
+    const allOwners = rd.type === 'playlist' ? [item.target] : (rd.owners || item.owners || []);
+    const owners = allOwners.filter((id) => present.has(id));
+    const isVoid = rd.type !== 'blind' && !owners.length; // the only person who had this song left
     const voters = ps.filter((p) => rd.type === 'blind' || !owners.includes(p.id));
     const results = ps.map((p) => {
       const v = vOf(p.id); const g = v?.guesses || [];
       let gain = 0; let role = 'voter'; let ok = false;
-      if (rd.type === 'blind') {
+      if (isVoid) { /* nobody scores */ }
+      else if (rd.type === 'blind') {
         ok = g.length && g[0] === item.answer;
         gain = ok ? 100 + Math.round(50 * speed(v)) : 0;
       } else if (owners.includes(p.id)) {
@@ -914,8 +992,9 @@ async function reveal(i) {
       return { id: p.id, guesses: g, gain, total: p.score + gain, role, ok: !!ok };
     });
     const track = { preview: item.preview, title: item.title, artist: item.artist, art: item.art };
-    const nr = { ...rd, phase: 'reveal', target: item.target, answer: item.answer, track, results, shown: Math.round(now()), next: Math.round(now() + REVEAL_MS) };
+    const nr = { ...rd, phase: 'reveal', target: item.target, answer: item.answer, track, results, shown: Math.round(now()), next: Math.round(now() + (isVoid ? 5000 : REVEAL_MS)) };
     if (rd.type !== 'playlist') nr.owners = owners;
+    if (isVoid) { nr.void = true; nr.gone = allOwners.map((id) => NM[id]).filter(Boolean); }
     // only one phone can switch the round: the update only matches while the round is still 'play'
     const { data, error } = await sb.from('rooms').update({ round: nr }).eq('code', S.code).eq('round->>i', String(i)).eq('round->>phase', 'play').select('code');
     if (error) throw error;
@@ -927,7 +1006,14 @@ async function advance(i) {
   if (S.advancingFor === i) return; S.advancingFor = i;
   try {
     const r = S.room; const rd = r.round; if (rd.i !== i || rd.phase !== 'reveal') return;
-    const patch = rd.i + 1 >= r.queue_len ? { status: 'ended' } : { round: newRound(rd.i + 1, r.queue, rd.ids) };
+    const here = (id) => !!byId(id);
+    const ok = (t) => t.type === 'blind' || (t.type === 'playlist' ? here(t.target) : (t.owners || []).some(here));
+    const rest = (r.queue || []).slice(i + 1);
+    const keep = rest.filter(ok);
+    const q = [...(r.queue || []).slice(0, i + 1), ...keep];
+    const patch = !keep.length || S.players.length < 2 ? { status: 'ended' }
+      : keep.length === rest.length ? { round: newRound(i + 1, q, rd.ids) }
+        : { queue: q, queue_len: q.length, round: newRound(i + 1, q, rd.ids) };
     const { error } = await sb.from('rooms').update(patch).eq('code', S.code).eq('round->>i', String(i)).eq('round->>phase', 'reveal');
     if (error) throw error;
   } catch (e) { console.error(e); S.advancingFor = null; }
@@ -936,7 +1022,7 @@ async function replay() {
   const b = $('again'); busy(b, true, '<span class="spinner"></span>');
   await sb.from('votes').delete().eq('room_code', S.code);
   await sb.from('players').update({ score: 0, last_gain: 0 }).eq('room_code', S.code);
-  await sb.from('rooms').update({ status: 'lobby', round: null, queue: null, queue_len: 0 }).eq('code', S.code);
+  await sb.from('rooms').update({ status: 'lobby', round: null, queue: null, queue_len: 0 }).eq('code', S.code).eq('status', 'ended');
 }
 // every phone runs the game clock; the host acts first, the others take over if the host's phone sleeps
 function rankHere() {
@@ -946,14 +1032,34 @@ function rankHere() {
 }
 setInterval(() => {
   const r = S.room;
-  if (!S.code || r?.status !== 'playing' || !r.round) return;
-  const rd = r.round; const t = now();
+  if (!S.code || !r) return;
+  const t = now();
+  // host vanished (phone off, app closed, left without network): the first connected player takes over
+  if (S.online?.size && S.online.has(pid)) {
+    const h = r.host_id; const there = byId(h);
+    if (there && S.online.has(h)) S.hostGone = 0;
+    else if (!S.hostGone) S.hostGone = t;
+    else if (t - S.hostGone > (there ? 15000 : 1500)) {
+      const first = S.players.map((p) => p.id).filter((id) => S.online.has(id)).sort()[0];
+      if (first === pid) { S.hostGone = t + 20000; sb.from('rooms').update({ host_id: pid }).eq('code', S.code).eq('host_id', h).then(() => refreshRoom()); }
+    }
+  }
   const k = rankHere(); const grace = k === 0 ? 0 : 1500 + k * 700;
+  if (r.status === 'preparing') {
+    const p0 = r.round?.prep || 0;
+    const limit = S.isHost && !S.preparingHere ? 8000 : 90000; // the phone preparing the songs was closed
+    if (p0 && t > p0 + limit + grace && S.code) sb.from('rooms').update({ status: 'lobby', round: null }).eq('code', S.code).eq('status', 'preparing');
+    return;
+  }
+  if (r.status !== 'playing' || !r.round) return;
+  const rd = r.round;
+  if (S.players.length < 2 && byId(pid) && t > (rd.t0 || 0) - LEAD_MS + 2000 + grace) { sb.from('rooms').update({ status: 'ended' }).eq('code', S.code).eq('status', 'playing'); return; }
   if (rd.phase === 'play') {
     const done = new Set(S.votes.map((v) => v.player_id));
     const vs = voterIds(rd);
     const all = vs.length > 0 && vs.every((id) => done.has(id));
-    if (t > rd.t0 + rd.dur + 300 + grace || (all && t > rd.t0 + 800 + grace)) reveal(rd.i);
+    const gone = (rd.type === 'who' && !(rd.owners || []).some((id) => byId(id))) || (rd.type === 'playlist' && !byId(rd.target));
+    if (t > rd.t0 + rd.dur + 300 + grace || (all && t > rd.t0 + 800 + grace) || (gone && t > rd.t0 - LEAD_MS + 1500 + grace)) reveal(rd.i);
   } else if (rd.phase === 'reveal') {
     const ready = new Set((S.ready || []).map((v) => v.player_id));
     const on = S.players.map((p) => p.id).filter(online);
