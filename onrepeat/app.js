@@ -27,7 +27,7 @@ const S = { screen: 'home', code: null, room: null, players: [], votes: [], isHo
 const now = () => Date.now() + S.offset;
 const color = (p) => COLORS[(p?.color ?? 0) % COLORS.length];
 const initial = (n) => esc((n || '?').trim().charAt(0).toUpperCase());
-const av = (p, cls = '') => `<span class="av ${cls}" style="background:${color(p)}">${p?.playlist?.cover ? `<img src="${esc(p.playlist.cover)}" alt="" loading="lazy">` : initial(p?.name)}</span>`;
+const av = (p, cls = '', img = true) => `<span class="av ${cls}" style="background:${color(p)}">${img && p?.playlist?.cover ? `<img src="${esc(p.playlist.cover)}" alt="" loading="lazy">` : initial(p?.name)}</span>`;
 const online = (id) => !S.online || !S.online.size || S.online.has(id);
 const byId = (id) => S.players.find((p) => p.id === id);
 const shuffle = (a) => { for (let i = a.length - 1; i > 0; i--) { const j = Math.random() * (i + 1) | 0; [a[i], a[j]] = [a[j], a[i]]; } return a; };
@@ -476,7 +476,7 @@ function renderPlay(fresh) {
     const body = $('pBody'); body._h = null; body.innerHTML = '';
     if (isMine(rd)) {
       const others = type === 'who' ? (rd.owners || []).filter((id) => id !== pid) : [];
-      body.innerHTML = `<div class="card mine-round"><div style="font-size:40px">🤫</div><div class="big2">${type === 'playlist' ? 'C\'est ta playlist !' : 'C\'est ton son !'}</div><div style="font-weight:700">${others.length ? `${names(others)} l'a aussi. ` : ''}Fais genre de rien, les autres cherchent…</div></div>`;
+      body.innerHTML = (type === 'playlist' ? '<div class="cards" id="pCards">' + [0, 1, 2, 3].map((i) => `<div class="pcard hid" data-i="${i}">?</div>`).join('') + '</div>' : '') + `<div class="card mine-round"><div style="font-size:40px">🤫</div><div class="big2">${type === 'playlist' ? 'C\'est ta playlist !' : 'C\'est ton son !'}</div><div style="font-weight:700">${others.length ? `${names(others)} l'a aussi. ` : ''}Fais genre de rien, les autres cherchent…</div></div>`;
     } else if (type === 'blind') {
       body.innerHTML = `<div class="q">C'est quoi ce titre ?</div><div class="choices" id="pChoices">${rd.choices.map((c, i) => `<button class="vote choice kr enter" style="--d:${[0, 50, 90, 120][i]}ms" data-c="${i}"><span class="lt">${'ABCD'[i]}</span><span class="ct"><b>${esc(shortTitle(c.t ?? c))}</b><small>${esc(c.a || '')}</small></span></button>`).join('')}</div>`;
     } else {
@@ -486,7 +486,7 @@ function renderPlay(fresh) {
   const grid = $('pVotes');
   if (grid) {
     const opts = (rd.ids || []).filter((id) => id !== pid).map(byId).filter(Boolean);
-    keyed(grid, opts, (p) => p.id, (p) => `<button class="vote" data-id="${p.id}" style="--sel:${color(p)}">${av(p)}<span>${esc(p.name)}</span></button>`, stagger);
+    keyed(grid, opts, (p) => p.id, (p) => `<button class="vote" data-id="${p.id}" style="--sel:${color(p)}">${av(p, '', false)}<span>${esc(p.name)}</span></button>`, stagger);
     grid.querySelectorAll('.vote').forEach((b) => b.classList.toggle('sel', mv.sel.includes(b.dataset.id)));
     grid.classList.toggle('locked', mv.sent);
   }
@@ -506,7 +506,7 @@ function renderVoted() {
   const vs = voterIds(rd);
   const allReal = vs.length > 0 && vs.every((id) => done.has(id));
   const list = S.players.filter((p) => online(p.id));
-  keyed($('pVoted'), list, (p) => p.id, (p) => av(p, done.has(p.id) || (hidden.includes(p.id) && (allReal || fakeDone(rd, p.id))) ? 'y' : ''));
+  keyed($('pVoted'), list, (p) => p.id, (p) => av(p, done.has(p.id) || (hidden.includes(p.id) && (allReal || fakeDone(rd, p.id))) ? 'y' : '', false));
 }
 async function sendVote(rd, sel) {
   const mv = S.myVotes[rd.i];
