@@ -430,7 +430,7 @@ requestAnimationFrame(tick);
 // ---------- host logic ----------
 async function startGame() {
   if (S.starting || S.room?.status !== 'lobby') return; S.starting = true; setTimeout(() => (S.starting = false), 4000);
-  const btn = $('start'); if (btn) busy(btn, true, 'Préparation…');
+  const btn = $('start'); if (btn) busy(btn, true, 'Préparation…'); $('lFoot')._h = null;
   const st = S.room.settings;
   await sb.from('votes').delete().eq('room_code', S.code);
   await sb.from('rooms').update({ status: 'preparing', round: null, queue: null }).eq('code', S.code);
