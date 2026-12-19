@@ -807,6 +807,12 @@ async function startGame() {
       if (queue.length && lap.length > 1 && lap[0].by === queue[queue.length - 1].by) lap.push(lap.shift());
       queue.push(...lap);
     }
+    // in Mix, avoid the same mode twice in a row
+    if (mode === 'mix') for (let i = 1; i < queue.length; i++) {
+      if (queue[i].type !== queue[i - 1].type) continue;
+      const j = queue.findIndex((x, k) => k > i && x.type !== queue[i - 1].type && (k + 1 >= queue.length || true));
+      if (j > 0) [queue[i], queue[j]] = [queue[j], queue[i]];
+    }
     if (queue.length < 2) throw new Error('few');
     const newUsed = [...used, ...queue.flatMap((q) => q.keys)].slice(-800);
     const q = queue.map(({ keys, by, k, ...rest }) => rest);
