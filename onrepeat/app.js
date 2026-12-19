@@ -257,7 +257,7 @@ function subscribe() {
 }
 async function enterRoom(code) {
   S.code = code; store.set('room', code);
-  Object.assign(S, { lastKey: '', mineKey: null, revealing: false, advancing: false, revealDrawn: null, endKey: '', revealingFor: null, advancingFor: null, ready: [], votes: [], myVotes: {}, online: null, hostGone: 0, hostKnown: false, clip: false });
+  Object.assign(S, { lastKey: '', mineKey: null, revealing: false, advancing: false, revealDrawn: null, endKey: '', revealingFor: null, advancingFor: null, ready: [], votes: [], myVotes: {}, online: null, hostGone: 0, hostKnown: false, clip: false, final: null });
   $('lFoot')._h = null; $('meCard')._h = null;
   guard();
   await syncClock();
@@ -319,6 +319,7 @@ $('doCreate').onclick = async () => {
   if (!name) return setErr('cErr', 'Mets ton prénom');
   setErr('cErr'); store.set('name', name);
   const btn = $('doCreate'); busy(btn, true, '<span class="spinner"></span>');
+  sb.rpc('cleanup_old_rooms').then(() => { }, () => { });
   try {
     let code = null;
     for (let i = 0; i < 6 && !code; i++) {
@@ -513,7 +514,7 @@ function onRoom() {
 }
 function render() {
   const r = S.room; if (!r || !S.code) return;
-  if (r.status === 'lobby') { stopAudio(); setMode(r.settings?.mode || 'home'); ambient(null); Object.assign(S, { lastKey: '', myVotes: {}, endKey: '', revealDrawn: null, revealingFor: null, advancingFor: null }); renderLobby(); show('lobby'); return; }
+  if (r.status === 'lobby') { stopAudio(); setMode(r.settings?.mode || 'home'); ambient(null); Object.assign(S, { lastKey: '', myVotes: {}, endKey: '', final: null, revealDrawn: null, revealingFor: null, advancingFor: null }); renderLobby(); show('lobby'); return; }
   if (r.status === 'preparing') { setMode('home'); renderLoad(); show('load'); return; }
   keepAwake(true);
   if (r.status === 'ended') { setMode('home'); ambient(null); renderEnd(); return; }
@@ -532,8 +533,8 @@ function render() {
 function renderLobby() {
   const me = byId(pid);
   setHTML($('meCard'), `<button class="avpick" id="lPick" aria-label="Changer ma photo">${myAvatar ? `<img src="${myAvatar}" alt="">` : '<span>📷</span>'}</button><div><b>${esc(me?.name || '')}</b><small>${myAvatar ? 'Touche ta photo pour la changer' : 'Ajoute ta photo, elle s\'affiche sur le tel des autres'}</small></div>`);
-  const mk = me ? JSON.stringify(me.playlist) : '';
-  if (mk !== S.mineKey) {
+  const mk = me ? JSON.stringify(me.playlist ?? null) : null;
+  if (mk !== null && mk !== S.mineKey) {
     S.mineKey = mk;
     const p = me?.playlist;
     $('mine').innerHTML = p
@@ -555,7 +556,7 @@ function renderLobby() {
   keyed($('plist'), S.players, (p) => p.id, (p) => { const off = !online(p.id); return `<div class="pitem ${off ? 'off' : ''}">${av(p)}<div class="n">${esc(p.name)}${p.id === pid ? ' <span class="muted small">(toi)</span>' : ''}${p.id === S.room.host_id ? '<span class="crown">HÔTE</span>' : ''}</div><div class="st ${off ? 'offl' : p.playlist ? 'ok' : ''}">${off ? 'hors ligne' : p.playlist ? `${p.playlist.count} sons` : '<span class="dots">choisit sa playlist</span>'}</div>${S.isHost && p.id !== pid ? `<button class="kick" data-kick="${p.id}" aria-label="Retirer ${esc(p.name)}">✕</button>` : ''}</div>`; });
   if (S.isHost) {
     const ok = ready.length >= 2;
-    setHTML($('lFoot'), `<p class="small" style="text-align:center;margin:0;font-weight:700">${ok ? `≈ ${total} manches${ready.length < S.players.length ? ' · ceux sans playlist votent quand même' : ''}` : 'Il faut au moins 2 joueurs connectés avec une playlist.'}</p><button class="btn main" id="start" ${ok && !S.preparingHere ? '' : 'disabled'}>Lancer la partie</button>`);
+    setHTML($('lFoot'), `<p class="small" style="text-align:center;margin:0;font-weight:700">${ok ? `≈ ${total} manches${ready.length === 2 && st.mode !== 'blind' ? ' · à 2 c\'est du Blind test, un 3e joueur débloque les autres modes' : ready.length < S.players.length ? ' · ceux sans playlist votent quand même' : ''}` : 'Il faut au moins 2 joueurs connectés avec une playlist.'}</p><button class="btn main" id="start" ${ok && !S.preparingHere ? '' : 'disabled'}>Lancer la partie</button>`);
   } else {
     setHTML($('lFoot'), `<div class="wait"><span class="dots">En attente de l'hôte</span></div>`);
   }
@@ -741,7 +742,10 @@ async function sendReady() {
 
 function renderEnd() {
   stopAudio();
-  const ps = S.players.slice().sort((a, b) => b.score - a.score);
+  S.final = S.final || {};
+  S.players.forEach((p) => (S.final[p.id] = { ...p }));
+  const ps = Object.values(S.final).sort((a, b) => b.score - a.score);
+  const rk = (i) => ps.findIndex((x) => x.score === ps[i].score) + 1;
   const k = 'end-' + ps.map((p) => p.id + p.score).join();
   if (S.screen === 'end' && S.endKey === k) return;
   const firstTime = S.screen !== 'end';
@@ -750,7 +754,7 @@ function renderEnd() {
   const h = [130, 180, 95];
   const d = firstTime ? [1.0, 1.8, 0.2] : [0, 0, 0];
   $('ePod').innerHTML = podium.map((p, i) => p ? `<div class="pod" style="--d:${d[i]}s"><div class="who2">${i === 1 ? '<span class="crownico">👑</span>' : ''}${av(p)}<div class="nm">${esc(p.name)}</div><div class="sc">${p.score} pts</div></div><div class="blk" style="height:${h[i]}px;background:${color(p)}">${[2, 1, 3][i]}</div></div>` : '<div></div>').join('');
-  $('eList').innerHTML = ps.map((p, i) => `<div class="ritem ${p.id === pid ? 'me' : ''}"><span class="rk">${i + 1}</span>${av(p)}<div>${esc(p.name)}${p.id === pid ? ' <span class="muted small">(toi)</span>' : ''}</div><span class="tot" style="margin-left:auto">${p.score}</span></div>`).join('');
+  $('eList').innerHTML = ps.map((p, i) => `<div class="ritem ${p.id === pid ? 'me' : ''}"><span class="rk">${rk(i)}</span>${av(p)}<div>${esc(p.name)}${p.id === pid ? ' <span class="muted small">(toi)</span>' : ''}</div><span class="tot" style="margin-left:auto">${p.score}</span></div>`).join('');
   $('eFoot').innerHTML = (S.isHost ? `<button class="btn main" id="again">Rejouer</button>` : `<div class="wait">L'hôte peut relancer une partie</div>`) + `<button class="btn ghost" id="quit">Quitter</button>`;
   if (S.isHost) $('again').onclick = replay;
   $('quit').onclick = leaveRoom;
@@ -857,7 +861,7 @@ async function startGame() {
     const allTracks = [];
     for (const p of ps) for (const t of p.tracks) { const k = songKey(t); if (!owners.has(k)) { owners.set(k, new Set()); allTracks.push(t); } owners.get(k).add(p.id); }
     const plans = ps.map((p) => {
-      let types = roundTypes(mode, per);
+      let types = roundTypes(ps.length < 3 ? 'blind' : mode, per); // with 2 players, "whose song?" has only one possible answer
       const uniq = new Set(p.tracks.map(songKey)).size;
       const needOf = (ts) => ts.reduce((s, x) => s + (x === 'playlist' ? 4 : 1), 0);
       while (needOf(types) > uniq && types.includes('playlist')) types[types.indexOf('playlist')] = mode === 'playlist' ? null : 'who';
@@ -1002,17 +1006,31 @@ async function reveal(i) {
     await Promise.all(results.map((x) => sb.from('players').update({ score: x.total, last_gain: x.gain }).eq('id', x.id)));
   } catch (e) { console.error(e); S.revealingFor = null; }
 }
+// turn a round into a blind test, with wrong answers taken from the other songs of the game
+function toBlind(t, pool) {
+  if (t.type === 'blind') return t;
+  const s = t.type === 'playlist' ? t.cards?.[0] : t; if (!s?.preview) return null;
+  const ct = cleanTitle(s.title); const seen = new Set([ct]); const d = [];
+  for (const o of shuffle((pool || []).flatMap((x) => (x.type === 'playlist' ? x.cards || [] : [x])))) {
+    const c = cleanTitle(o.title); if (!o.title || seen.has(c)) continue;
+    seen.add(c); d.push({ t: o.title, a: o.artist }); if (d.length === 3) break;
+  }
+  if (d.length < 3) return null;
+  const right = { t: s.title, a: s.artist }; const choices = shuffle([right, ...d]);
+  return { type: 'blind', title: s.title, artist: s.artist, art: s.art || '', preview: s.preview, owners: t.type === 'playlist' ? [t.target] : t.owners, choices, answer: choices.indexOf(right) };
+}
 async function advance(i) {
   if (S.advancingFor === i) return; S.advancingFor = i;
   try {
     const r = S.room; const rd = r.round; if (rd.i !== i || rd.phase !== 'reveal') return;
     const here = (id) => !!byId(id);
-    const ok = (t) => t.type === 'blind' || (t.type === 'playlist' ? here(t.target) : (t.owners || []).some(here));
+    const ok = (t) => (t.type === 'playlist' ? here(t.target) : (t.owners || []).some(here));
     const rest = (r.queue || []).slice(i + 1);
-    const keep = rest.filter(ok);
+    let keep = rest.filter(ok);
+    if ((rd.ids || []).filter(here).length < 3 && keep.some((t) => t.type !== 'blind')) keep = keep.map((t) => toBlind(t, r.queue)).filter(Boolean);
     const q = [...(r.queue || []).slice(0, i + 1), ...keep];
     const patch = !keep.length || S.players.length < 2 ? { status: 'ended' }
-      : keep.length === rest.length ? { round: newRound(i + 1, q, rd.ids) }
+      : keep.length === rest.length && keep.every((t, k) => t === rest[k]) ? { round: newRound(i + 1, q, rd.ids) }
         : { queue: q, queue_len: q.length, round: newRound(i + 1, q, rd.ids) };
     const { error } = await sb.from('rooms').update(patch).eq('code', S.code).eq('round->>i', String(i)).eq('round->>phase', 'reveal');
     if (error) throw error;
@@ -1073,7 +1091,7 @@ const qs = new URLSearchParams(location.search).get('code');
 if (qs) {
   $('jCode').value = qs.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4);
   history.replaceState(null, '', location.pathname + (SLOT !== 'or:' ? '?slot=' + SLOT.slice(2, -1) : ''));
-  show('join');
+  show('join'); guard();
 } else {
   const saved = store.get('room');
   if (saved) {
