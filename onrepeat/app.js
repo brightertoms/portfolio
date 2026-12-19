@@ -6,9 +6,10 @@ const sb = supabase.createClient(SB_URL, SB_KEY, { auth: { persistSession: false
 const COLORS = ['#e6ff3b', '#ff5fa2', '#ff9a3c', '#3de0ff', '#7dff8a', '#ffd84d', '#c9a7ff', '#ff6b6b', '#9ef0ff', '#ffffff', '#ffb3d1', '#b6ff5c'];
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const SLOT = 'or' + ((new URLSearchParams(location.search).get('slot') || '').replace(/\W/g, '')) + ':';
 const store = {
-  get(k) { try { return localStorage.getItem('or:' + k); } catch { return null; } },
-  set(k, v) { try { v == null ? localStorage.removeItem('or:' + k) : localStorage.setItem('or:' + k, v); } catch { } },
+  get(k) { try { return localStorage.getItem(SLOT + k); } catch { return null; } },
+  set(k, v) { try { v == null ? localStorage.removeItem(SLOT + k) : localStorage.setItem(SLOT + k, v); } catch { } },
 };
 const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); }));
 let pid = store.get('pid');
@@ -510,7 +511,7 @@ setInterval(() => {
 const qs = new URLSearchParams(location.search).get('code');
 if (qs) {
   $('jCode').value = qs.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4);
-  history.replaceState(null, '', location.pathname);
+  history.replaceState(null, '', location.pathname + (SLOT !== 'or:' ? '?slot=' + SLOT.slice(2, -1) : ''));
   show('join');
   if (!$('jName').value) $('jName').focus();
 } else {
