@@ -648,7 +648,7 @@ function renderLobby() {
   keyed($('plist'), S.players, (p) => p.id, (p) => { const off = !online(p.id); return `<div class="pitem ${off ? 'off' : ''}">${av(p)}<div class="n">${esc(p.name)}${p.id === pid ? ' <span class="muted small">(toi)</span>' : ''}${p.id === S.room.host_id ? '<span class="crown">HÔTE</span>' : ''}</div><div class="st ${off ? 'offl' : p.playlist ? 'ok' : ''}">${off ? 'hors ligne' : p.playlist ? `${p.playlist.count} sons` : '<span class="dots">choisit sa playlist</span>'}</div>${S.isHost && p.id !== pid ? `<button class="kick" data-kick="${p.id}" aria-label="Retirer ${esc(p.name)}">✕</button>` : ''}</div>`; });
   if (S.isHost) {
     const ok = ready.length >= 2;
-    setHTML($('lFoot'), `<p class="small" style="text-align:center;margin:0;font-weight:700">${ok ? `≈ ${total} manches${duo ? ' · à 2 : Blind test et « C\'est sorti quand ? ». Dès 3 joueurs, tous les modes' : ready.length < S.players.length ? ' · ceux sans playlist votent quand même' : ''}` : 'Il faut au moins 2 joueurs connectés avec une playlist.'}</p><button class="btn main" id="start" ${ok && !S.preparingHere ? '' : 'disabled'}>Lancer la partie</button>`);
+    setHTML($('lFoot'), `<p class="small" style="text-align:center;margin:0;font-weight:700">${ok ? `≈ ${total} manches${duo ? ' · à 2 : Blind test, « C\'est sorti quand ? » et Pochette floutée. Dès 3 joueurs, tous les modes' : ready.length < S.players.length ? ' · ceux sans playlist votent quand même' : ''}` : 'Il faut au moins 2 joueurs connectés avec une playlist.'}</p><button class="btn main" id="start" ${ok && !S.preparingHere ? '' : 'disabled'}>Lancer la partie</button>`);
   } else {
     setHTML($('lFoot'), `<div class="wait"><span class="dots">En attente de l'hôte</span></div>`);
   }
@@ -707,7 +707,7 @@ function renderPlay(fresh) {
     } else if (type === 'year') {
       body.innerHTML = `${duelBar}<div class="nowsong"><b>${esc(shortTitle(rd.track?.title || ''))}</b><small>${esc(rd.track?.artist || '')}</small></div><div class="q">C'est sorti quand&nbsp;?</div>${extras(false)}<div class="choices years" id="pChoices">${rd.choices.map((y, i) => `<button class="vote choice kr enter" style="--d:${[0, 50, 90, 120][i]}ms" data-c="${i}"><b class="yr">${esc(y)}</b></button>`).join('')}</div>`;
     } else if (type === 'intrus') {
-      body.innerHTML = `${cardsHTML(true)}<div class="q">Lequel est l'intrus&nbsp;?</div><div class="xhint">Touche le son qui n'est pas dans la même playlist que les autres</div>${extras(false)}<div class="qsub" style="margin-top:4px">Bonus +50 : c'est le son de qui&nbsp;?</div><div class="grid" id="pVotes"></div><button class="btn main submit" id="pSend" disabled>Valider</button>`;
+      body.innerHTML = `${cardsHTML(true)}<div class="q">Lequel est l'intrus&nbsp;?</div><div class="xhint">Touche le son qui n'est pas dans la même playlist que les autres</div>${extras(false)}<div class="qsub" style="margin-top:4px">Bonus +50 : l'intrus vient de qui&nbsp;?</div><div class="grid mini" id="pVotes"></div><button class="btn main submit" id="pSend" disabled>Valider</button>`;
     } else {
       body.innerHTML = `${type === 'playlist' ? cardsHTML(false) : ''}<div class="q">${type === 'playlist' ? 'C\'est la playlist de qui ?' : 'C\'est le son de qui ?'}</div>${type === 'who' ? '<div class="qsub">Ça peut être plusieurs personnes</div>' : ''}${type === 'who' ? extras(true) : ''}<div class="grid" id="pVotes"></div>${type === 'who' ? '<button class="btn main submit" id="pSend" disabled>Valider</button>' : ''}`;
     }
@@ -715,7 +715,8 @@ function renderPlay(fresh) {
   }
   const grid = $('pVotes');
   if (grid) {
-    const opts = (rd.ids || []).filter((id) => id !== pid && !(type === 'intrus' && id === rd.target)).map(byId).filter(Boolean);
+    let opts = (rd.ids || []).filter((id) => id !== pid && !(type === 'intrus' && id === rd.target)).map(byId).filter(Boolean);
+    if (type === 'intrus' && opts.length < 2) { opts = []; const q = grid.previousElementSibling; if (q && q.classList.contains('qsub')) q.style.display = 'none'; }
     keyed(grid, opts, (p) => p.id, (p) => `<button class="vote" data-id="${p.id}" style="--sel:${color(p)}">${av(p, '', false)}<span>${esc(p.name)}</span></button>`, stagger);
     const picked = type === 'intrus' ? [mv.sel[1]] : mv.sel;
     grid.querySelectorAll('.vote').forEach((b) => b.classList.toggle('sel', picked.includes(b.dataset.id)));
@@ -795,13 +796,13 @@ function countUp(el, from, to, ms) {
 function guessText(rd, x) {
   const extra = (x.joker === 'win' ? ' · 🃏 x2' : x.joker === 'lose' ? ' · 🃏 raté' : '') + (x.bluffed ? ` · 🎭 a piégé ${x.bluffed}` : '');
   if (x.role === 'owner') {
-    if (rd.type === 'intrus') return (x.id === rd.odd ? 'c\'était son son 🤫' : 'c\'était sa playlist 🤫');
+    if (rd.type === 'intrus') return (x.id === rd.odd ? 'son son a servi d\'intrus 🤫' : 'c\'était sa playlist 🤫');
     return rd.type === 'playlist' ? 'c\'était sa playlist 🤫' : 'il était dans sa playlist 🤫';
   }
   const g = x.guesses || [];
   if (x.role === 'bet') return g.length ? 'a parié sur ' + esc(nameOf(g[0]) || '?') : 'pas de pari';
   if (!g.length) return 'pas de réponse' + extra;
-  const duel = x.role === 'duel' && x.id === rd.winner ? ' · ⚔️ gagne le duel' : '';
+  const duel = x.role === 'duel' && x.id === rd.winner ? ' · ⚔️ vainqueur' : '';
   if (rd.type === 'blind' || rd.type === 'cover') { const c = rd.choices?.[g[0]]; return '« ' + esc(shortTitle(c?.t ?? c ?? '?')) + ' »' + duel + extra; }
   if (rd.type === 'year') return 'a dit ' + esc(rd.choices?.[g[0]] ?? '?') + duel + extra;
   if (rd.type === 'intrus') { const c = rd.cards?.[g[0]]; return '« ' + esc(shortTitle(c?.title || '?')) + ' »' + (g[1] ? ' · ' + esc(nameOf(g[1]) || '?') : '') + extra; }
@@ -841,7 +842,7 @@ function renderReveal() {
     else if (myRes?.role === 'bet') { mb.textContent = myRes.ok ? `Bon pari ! +${myRes.gain}` : 'Mauvais pari'; good = !!myRes.ok; }
     else if (myRes?.role === 'duel' && myRes.id === rd.winner) { mb.textContent = `Duel gagné ⚔️ +${myRes.gain}`; good = true; }
     else if (myRes?.role === 'owner') { mb.textContent = myRes.gain ? `Bien caché ! +${myRes.gain}` : 'Grillé 😅'; good = myRes.gain > 0; }
-    else if (myRes?.gain > 0) { mb.textContent = (myRes.ok ? (isQuiz(type) ? 'Trouvé !' : 'Bien vu !') : myRes.bluffed ? 'Bien bluffé !' : 'Presque…') + ` +${myRes.gain}` + ((myRes.streak || 0) >= 3 ? ` · 🔥${myRes.streak}` : ''); good = true; }
+    else if (myRes?.gain > 0) { mb.textContent = (myRes.ok ? (isQuiz(type) ? 'Trouvé !' : 'Bien vu !') : myRes.bluffed ? 'Bien bluffé !' : 'Presque…') + ` +${myRes.gain}` + ((myRes.streak || 0) >= 5 ? ' · 🔥 x2' : (myRes.streak || 0) >= 3 ? ' · 🔥 x1,5' : ''); good = true; }
     else if (myRes?.guesses?.length) mb.textContent = 'Raté…';
     else mb.textContent = 'Trop lent !';
     if (good) mb.classList.add('good');
@@ -1285,7 +1286,8 @@ async function reveal(i) {
         gain = Math.min(100, 25 * fooled); // capped, or the owner would win every round in a big group
       } else if (rd.type === 'intrus') {
         ok = g[0] === item.answer;
-        gain = ok ? 100 + Math.round(50 * speed(v)) + (g[1] === item.odd ? 50 : 0) : 0;
+        const suspects = (rd.ids || []).filter((id) => id !== p.id && id !== item.target).length; // with one suspect the bonus is free, so none
+        gain = ok ? 100 + Math.round(50 * speed(v)) + (g[1] === item.odd && suspects >= 2 ? 50 : 0) : 0;
       } else if (rd.type === 'playlist') {
         ok = g[0] === item.target;
         gain = ok ? 100 + Math.round(60 * speed(v)) : 0;
