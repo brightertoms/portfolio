@@ -25,6 +25,7 @@ const shuffle = (a) => { for (let i = a.length - 1; i > 0; i--) { const j = Math
 const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s*[\(\[].*?[\)\]]/g, '').replace(/\s-\s.*$/, '').replace(/[^a-z0-9]+/g, '');
 const songKey = (t) => norm(t.title) + '|' + norm(String(t.artist).split(/,|&| feat\.?| x /i)[0]);
 
+const setHTML = (el, h) => { if (el._h !== h) { el.innerHTML = h; el._h = h; } };
 function show(name) {
   document.querySelectorAll('.screen').forEach((s) => s.classList.toggle('on', s.id === 's-' + name));
   S.screen = name;
@@ -298,15 +299,14 @@ function renderLobby() {
   $('lCode').textContent = S.code;
   const ready = S.players.filter((p) => p.playlist);
   $('lCount').textContent = `· ${S.players.length}`;
-  $('plist').innerHTML = S.players.map((p) => `<div class="pitem">${av(p)}<div class="n">${esc(p.name)}${p.id === pid ? ' <span class="muted small">(toi)</span>' : ''}${p.id === S.room.host_id ? '<span class="crown">HÔTE</span>' : ''}</div><div class="st ${p.playlist ? 'ok' : ''}">${p.playlist ? `✓ ${p.playlist.count} sons` : 'choisit sa playlist…'}</div></div>`).join('');
+  setHTML($('plist'), S.players.map((p) => `<div class="pitem">${av(p)}<div class="n">${esc(p.name)}${p.id === pid ? ' <span class="muted small">(toi)</span>' : ''}${p.id === S.room.host_id ? '<span class="crown">HÔTE</span>' : ''}</div><div class="st ${p.playlist ? 'ok' : ''}">${p.playlist ? `✓ ${p.playlist.count} sons` : 'choisit sa playlist…'}</div></div>`).join(''));
   const st = S.room.settings || {};
   const recap = `${st.per} sons par joueur · ${st.time} s pour voter · son ${st.audio === 'host' ? 'sur le tel de l\'hôte' : 'sur tous les tels'}`;
   if (S.isHost) {
     const ok = ready.length >= 2;
-    $('lFoot').innerHTML = `<p class="muted small" style="text-align:center;margin:0">${ok ? (ready.length < S.players.length ? 'Ceux qui n\'ont pas mis de playlist voteront quand même.' : recap) : 'Il faut au moins 2 joueurs avec une playlist.'}</p><button class="btn main" id="start" ${ok ? '' : 'disabled'}>Lancer la partie</button>`;
-    $('start').onclick = startGame;
+    setHTML($('lFoot'), `<p class="muted small" style="text-align:center;margin:0">${ok ? (ready.length < S.players.length ? 'Ceux qui n\'ont pas mis de playlist voteront quand même.' : recap) : 'Il faut au moins 2 joueurs avec une playlist.'}</p><button class="btn main" id="start" ${ok ? '' : 'disabled'}>Lancer la partie</button>`);
   } else {
-    $('lFoot').innerHTML = `<p class="muted small" style="text-align:center;margin:0">${recap}</p><div class="wait dots">En attente de l'hôte</div>`;
+    setHTML($('lFoot'), `<p class="muted small" style="text-align:center;margin:0">${recap}</p><div class="wait dots">En attente de l'hôte</div>`);
   }
 }
 
@@ -322,13 +322,13 @@ function renderPlay() {
   }
   const mine = S.myVotes[rd.i];
   const opts = (rd.ids || []).map(byId).filter(Boolean);
-  $('pVotes').innerHTML = opts.map((p) => `<button class="vote ${mine === p.id ? 'sel' : ''}" data-id="${p.id}">${av(p)}<span>${esc(p.name)}${p.id === pid ? ' <span class="small">(toi)</span>' : ''}</span></button>`).join('');
+  setHTML($('pVotes'), opts.map((p) => `<button class="vote ${mine === p.id ? 'sel' : ''}" data-id="${p.id}">${av(p)}<span>${esc(p.name)}${p.id === pid ? ' <span class="small">(toi)</span>' : ''}</span></button>`).join(''));
   $('pNote').textContent = (S.room.settings?.audio === 'host' && !S.isHost) ? '🔊 Le son joue sur le téléphone de l\'hôte' : '';
   renderVoted();
 }
 function renderVoted() {
   const done = new Set(S.votes.map((v) => v.player_id));
-  $('pVoted').innerHTML = S.players.map((p) => av(p, done.has(p.id) ? 'y' : '')).join('');
+  setHTML($('pVoted'), S.players.map((p) => av(p, done.has(p.id) ? 'y' : '')).join(''));
 }
 $('pVotes').addEventListener('click', async (e) => {
   const b = e.target.closest('.vote'); if (!b) return;
@@ -407,6 +407,8 @@ function confetti(n) {
   }
 }
 
+$('lFoot').addEventListener('click', (e) => { if (e.target.closest('#start') && S.isHost) startGame(); });
+
 // ---------- frame loop ----------
 function tick() {
   const r = S.room;
@@ -427,7 +429,8 @@ requestAnimationFrame(tick);
 
 // ---------- host logic ----------
 async function startGame() {
-  const btn = $('start'); busy(btn, true, 'Préparation…');
+  if (S.starting || S.room?.status !== 'lobby') return; S.starting = true; setTimeout(() => (S.starting = false), 4000);
+  const btn = $('start'); if (btn) busy(btn, true, 'Préparation…');
   const st = S.room.settings;
   await sb.from('votes').delete().eq('room_code', S.code);
   await sb.from('rooms').update({ status: 'preparing', round: null, queue: null }).eq('code', S.code);
