@@ -254,10 +254,13 @@ function subscribe() {
     .on('postgres_changes', { event: '*', schema: 'public', table: 'rooms', filter: 'code=eq.' + S.code }, (p) => { if (p.new && p.new.code) { S.room = p.new; onRoom(); } })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'players', filter: 'room_code=eq.' + S.code }, () => { clearTimeout(plT); plT = setTimeout(refreshPlayers, 120); })
     .on('postgres_changes', { event: '*', schema: 'public', table: 'votes', filter: 'room_code=eq.' + S.code }, () => { clearTimeout(vT); vT = setTimeout(refreshVotes, 90); })
-    .subscribe((st) => { if (st === 'SUBSCRIBED') ch.track({ at: Date.now() }); });
+    .subscribe((st) => {
+      if (st === 'SUBSCRIBED') { ch.track({ at: Date.now() }); if (S.wasDown) { S.wasDown = false; refreshRoom(); refreshPlayers(); refreshVotes(); } }
+      if ((st === 'CHANNEL_ERROR' || st === 'TIMED_OUT' || st === 'CLOSED') && S.channel === ch && S.code) { S.wasDown = true; clearTimeout(S.reT); S.reT = setTimeout(() => { if (S.channel === ch && S.code) subscribe(); }, 2000); }
+    });
   clearInterval(S.poll);
   // safety net in case a live update gets lost; live updates do the real work
-  S.poll = setInterval(() => { if (!S.code || document.visibilityState !== 'visible') return; refreshRoom(); refreshPlayers(); if (S.room?.status === 'playing') refreshVotes(); }, 3500);
+  S.poll = setInterval(() => { if (!S.code) return; refreshRoom(); refreshPlayers(); if (S.room?.status === 'playing') refreshVotes(); }, 3500);
 }
 async function enterRoom(code) {
   S.code = code; store.set('room', code);
@@ -542,6 +545,7 @@ async function removePlaylist() {
 
 // ================= rendering =================
 function onRoom() {
+  if (S.room.qv != null) S.room.qv = Number(S.room.qv);
   const was = S.isHost;
   S.isHost = S.room.host_id === pid;
   if (S.hostKnown && !was && S.isHost) { toast('Tu es maintenant l\'hôte 👑'); $('lFoot')._h = null; S.endKey = ''; }
@@ -917,7 +921,7 @@ async function getQueue() {
   if (!S.qFetch) {
     const code = S.code;
     S.qFetch = sb.from('room_queues').select('queue,qv').eq('code', code).maybeSingle()
-      .then(({ data }) => { if (data && S.code === code && data.qv === (S.room?.qv || 0)) { S.queue = data.queue; S.qv = data.qv; } })
+      .then(({ data }) => { if (data && S.code === code && Number(data.qv) === (S.room?.qv || 0)) { S.queue = data.queue; S.qv = Number(data.qv); } })
       .catch(() => { })
       .finally(() => { S.qFetch = null; });
   }
@@ -1042,13 +1046,14 @@ function newRound(i, q, ids) {
 }
 async function reveal(i) {
   if (S.revealingFor === i) return; S.revealingFor = i;
+  const code = S.code;
   try {
     const rd = S.room.round; if (rd.i !== i || rd.phase !== 'play') return;
     const q = await getQueue(); const item = q?.[rd.i];
     if (!item) { S.revealingFor = null; return; } // list of rounds not loaded yet: the clock tries again
     const [{ data: votes }, { data: ps }] = await Promise.all([
-      sb.from('votes').select('player_id,guesses,voted_at').eq('room_code', S.code).eq('round_idx', rd.i),
-      sb.from('players').select('id,score').eq('room_code', S.code),
+      sb.from('votes').select('player_id,guesses,voted_at').eq('room_code', code).eq('round_idx', rd.i),
+      sb.from('players').select('id,score').eq('room_code', code),
     ]);
     if (!ps) throw new Error('players');
     const vOf = (id) => (votes || []).find((x) => x.player_id === id);
@@ -1085,10 +1090,10 @@ async function reveal(i) {
     if (rd.type !== 'playlist') nr.owners = owners;
     if (isVoid) { nr.void = true; nr.gone = allOwners.map((id) => NM[id]).filter(Boolean); }
     // only one phone can switch the round: the update only matches while the round is still 'play'
-    const { data, error } = await sb.from('rooms').update({ round: nr }).eq('code', S.code).eq('round->>i', String(i)).eq('round->>phase', 'play').select('code');
+    const { data, error } = await sb.from('rooms').update({ round: nr }).eq('code', code).eq('round->>i', String(i)).eq('round->>phase', 'play').select('code');
     if (error) throw error;
     if (!data?.length) return;
-    const { error: se } = await sb.rpc('apply_scores', { p_code: S.code, p: results.map(({ id, total, gain }) => ({ id, total, gain })) });
+    const { error: se } = await sb.rpc('apply_scores', { p_code: code, p: results.map(({ id, total, gain }) => ({ id, total, gain })) });
     if (se) await Promise.all(results.map((x) => sb.from('players').update({ score: x.total, last_gain: x.gain }).eq('id', x.id)));
   } catch (e) { console.error(e); S.revealingFor = null; }
 }
@@ -1102,6 +1107,7 @@ function toQuiz(t, pool) {
 }
 async function advance(i) {
   if (S.advancingFor === i) return; S.advancingFor = i;
+  const code = S.code;
   try {
     const r = S.room; const rd = r.round; if (rd.i !== i || rd.phase !== 'reveal') return;
     const queue = await getQueue();
@@ -1112,17 +1118,13 @@ async function advance(i) {
     let keep = rest.filter(ok); // rounds that only depended on players who left are dropped
     if ((rd.ids || []).filter(here).length < 3 && keep.some((t) => !isQuiz(t.type))) keep = keep.map((t) => toQuiz(t, queue)).filter(Boolean);
     const changed = keep.length !== rest.length || keep.some((t, k) => t !== rest[k]);
-    if (!keep.length || S.players.length < 2) {
-      await sb.from('rooms').update({ status: 'ended' }).eq('code', S.code).eq('round->>i', String(i)).eq('round->>phase', 'reveal');
-      return;
-    }
+    const end = !keep.length || S.players.length < 2;
     const q = changed ? [...queue.slice(0, i + 1), ...keep] : queue;
-    const qv = changed ? Date.now() : r.qv;
-    const patch = { round: newRound(i + 1, q, rd.ids) };
-    if (changed) Object.assign(patch, { queue_len: q.length, qv });
-    const { data, error } = await sb.from('rooms').update(patch).eq('code', S.code).eq('round->>i', String(i)).eq('round->>phase', 'reveal').select('code');
+    const qv = changed ? Date.now() : 0;
+    // the round and the list of rounds change together, in one step, or not at all
+    const { data, error } = await sb.rpc('next_round', { p_code: code, p_i: i, p_round: end ? null : newRound(i + 1, q, rd.ids), p_queue: changed && !end ? q : null, p_qv: qv, p_end: end });
     if (error) throw error;
-    if (changed && data?.length) { S.queue = q; S.qv = qv; for (let k = 0; k < 3; k++) { const { error: qe } = await sb.from('room_queues').update({ queue: q, qv }).eq('code', S.code); if (!qe) break; } }
+    if (data && changed && !end && S.code === code) { S.queue = q; S.qv = qv; }
   } catch (e) { console.error(e); S.advancingFor = null; }
 }
 async function replay() {
@@ -1171,6 +1173,17 @@ setInterval(() => {
     if (t > rd.next + grace) advance(rd.i);
   }
 }, 250);
+
+// ================= debug (?debug in the address) =================
+if (new URLSearchParams(location.search).has('debug')) {
+  const d = document.createElement('pre');
+  d.style.cssText = 'position:fixed;left:6px;bottom:6px;z-index:99;max-width:96vw;margin:0;padding:8px;border-radius:10px;background:rgba(0,0,0,.85);color:#7f7;font:11px/1.35 ui-monospace,monospace;white-space:pre-wrap;pointer-events:none';
+  document.body.appendChild(d);
+  setInterval(() => {
+    const r = S.room || {}; const rd = r.round || {};
+    d.textContent = JSON.stringify({ code: S.code, status: r.status, host: (r.host_id === pid ? 'me' : nameOf(r.host_id)), players: S.players.map((p) => p.name), online: S.online ? [...S.online].map(nameOf) : null, round: rd.i, phase: rd.phase, type: rd.type, left: rd.t0 ? Math.round(((rd.phase === 'play' ? rd.t0 + rd.dur : rd.next) - now()) / 1000) : null, qv: r.qv, myQv: S.qv, queue: S.queue?.length, revealingFor: S.revealingFor, advancingFor: S.advancingFor, votes: S.votes.length, chan: S.channel?.state }, null, 1);
+  }, 1000);
+}
 
 // ================= boot =================
 const qs = new URLSearchParams(location.search).get('code');
