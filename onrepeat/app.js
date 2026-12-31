@@ -15,8 +15,10 @@ const MODES = {
 };
 const MAX_PLAYERS = 20;
 const MAX_ROUNDS = 120;
-const REVEAL_MS = 10000;
+const REVEAL_MS = 7000;
 const LEAD_MS = 6200;
+const GATE_MS = 30000; // new rules on screen: the round waits for everybody's "J'ai lu", 30 s at most
+const COVER_SOUND = 0.3; // Pochette floutée: the music comes in after 30% of the time
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const SLOT = 'or' + ((new URLSearchParams(location.search).get('slot') || '').replace(/\W/g, '')) + ':';
@@ -169,8 +171,8 @@ function preload(src) {
   if (decks.some((a) => a.dataset.src === src)) return;
   setSrc(decks[1 - cur], src);
 }
-// when the music starts: halfway through for Pochette floutée (you first only see the blurred cover)
-const audioT0 = (r) => (r.type === 'cover' ? r.t0 + Math.round(r.dur * 0.5) : r.t0);
+// when the music starts: a little later for Pochette floutée (you first only see the blurred cover)
+const audioT0 = (r) => (r.type === 'cover' ? r.t0 + Math.round(r.dur * COVER_SOUND) : r.t0);
 function loadTrack(r) {
   clearTimeout(playTimer);
   if (!wantsAudio()) { decks.forEach((a) => a.pause()); return; }
@@ -284,7 +286,7 @@ async function refreshVotes() {
   if (S.room?.round?.i !== r.i) return;
   S.votes = (data || []).filter((v) => v.round_idx === r.i);
   S.ready = (data || []).filter((v) => v.round_idx === 100000 + r.i);
-  if (S.room?.round?.phase === 'play') renderVoted();
+  if (S.room?.round?.phase === 'play') { renderVoted(); renderGate(); }
 }
 let plT, vT;
 function subscribe() {
@@ -306,7 +308,7 @@ function subscribe() {
 }
 async function enterRoom(code) {
   S.code = code; store.set('room', code);
-  Object.assign(S, { lastKey: '', mineKey: null, revealing: false, advancing: false, revealDrawn: null, endKey: '', revealingFor: null, advancingFor: null, ready: [], votes: [], myVotes: {}, online: null, hostGone: 0, hostKnown: false, clip: false, final: null, queue: null, qv: 0, setKey: null });
+  Object.assign(S, { lastKey: '', mineKey: null, revealing: false, advancing: false, revealDrawn: null, endKey: '', revealingFor: null, advancingFor: null, ready: [], votes: [], myVotes: {}, online: null, hostGone: 0, hostKnown: false, clip: false, final: null, queue: null, qv: 0, setKey: null, miss: {}, gateFor: null });
   $('lFoot')._h = null; $('lMode')._h = null; $('meCard')._h = null;
   guard();
   await syncClock();
@@ -726,7 +728,7 @@ function onRoom() {
 }
 function render() {
   const r = S.room; if (!r || !S.code) return;
-  if (r.status === 'lobby') { stopAudio(); if (S.screen !== 'lobby') $('conf').innerHTML = ''; setMode(r.settings?.mode || 'home'); ambient(null); Object.assign(S, { lastKey: '', myVotes: {}, endKey: '', final: null, revealDrawn: null, revealingFor: null, advancingFor: null }); renderLobby(); show('lobby'); return; }
+  if (r.status === 'lobby') { stopAudio(); if (S.screen !== 'lobby') $('conf').innerHTML = ''; setMode(r.settings?.mode || 'home'); ambient(null); Object.assign(S, { miss: {}, gateFor: null, lastKey: '', myVotes: {}, endKey: '', final: null, revealDrawn: null, revealingFor: null, advancingFor: null }); renderLobby(); show('lobby'); return; }
   if (S.picking) { closeSheet(); toast('La partie démarre, ta liste est gardée'); }
   if (r.status === 'preparing') { setMode('home'); renderLoad(); show('load'); return; }
   keepAwake(true);
@@ -737,9 +739,9 @@ function render() {
   if (key !== S.lastKey) {
     S.lastKey = key;
     S.ready = [];
-    if (rd.phase === 'play') { Object.assign(S, { votes: [], lastCd: null, hurry: false, cardsShown: -1 }); loadTrack(rd); refreshVotes(); renderPlay(true); show('play'); }
+    if (rd.phase === 'play') { Object.assign(S, { votes: [], lastCd: null, hurry: false, cardsShown: -1 }); S.t0 = rd.t0; loadTrack(rd); refreshVotes(); renderPlay(true); show('play'); }
     else { renderReveal(); show('reveal'); refreshVotes(); }
-  } else if (rd.phase === 'play') renderPlay(false);
+  } else if (rd.phase === 'play') { if (S.t0 !== rd.t0) { S.t0 = rd.t0; loadTrack(rd); } renderPlay(false); }
   else renderReveal();
 }
 
@@ -770,7 +772,6 @@ function renderLobby() {
   const duo = ready.length === 2 && st.mode !== 'blind' && st.mode !== 'year';
   { // only the bonuses this game can actually have
     const md = st.mode === 'playlist' ? 'intrus' : st.mode; const n3 = S.players.length >= 3;
-    $('bBluff').hidden = !(n3 && (md === 'mix' || md === 'who'));
     $('bDuel').hidden = !(n3 && (md === 'mix' || md === 'blind' || md === 'year' || md === 'cover'));
   }
   setHTML($('lMode'), `<span class="chip" style="background:${m.bg}">${m.ic} ${m.name}</span><span>${st.per} par joueur · ${st.time} s${st.audio === 'host' ? ' · son chez l\'hôte' : ''}</span>${S.isHost ? '<button class="setbtn" id="lSet">⚙︎ Réglages</button>' : ''}`);
@@ -793,6 +794,8 @@ function renderLoad() {
 const hiddenIds = (rd) => (rd.type === 'who' ? (rd.owners || []) : rd.type === 'playlist' ? [rd.target] : rd.type === 'intrus' ? [rd.target, rd.odd] : []);
 const voterIds = (rd) => S.players.map((p) => p.id).filter(online).filter((id) => !hiddenIds(rd).includes(id));
 const isMine = (rd) => hiddenIds(rd).includes(pid);
+// a player who missed the last two rounds (phone locked, gone to the kitchen) doesn't hold everybody back
+const asleep = (id) => id !== pid && (S.miss?.[id] || 0) >= 2;
 const inDuel = (rd) => !!rd.duel && rd.duel.includes(pid);
 const isBettor = (rd) => !!rd.duel && !rd.duel.includes(pid);
 
@@ -815,11 +818,13 @@ function renderPlay(fresh) {
     $('pDisc').classList.remove('hurry'); $('pCd').innerHTML = '';
     $('pDisc').classList.toggle('sm', type !== 'who' && type !== 'cover');
     ambient(null);
-    const RULES = { who: 'Un son joue. Trouve dans quelle playlist il est. Ça peut être plusieurs personnes.', blind: 'Un son joue. Trouve lequel c\'est parmi 4, le plus vite possible.', year: 'Un son joue. Devine l\'année où il est sorti.', playlist: '4 sons d\'une même playlist défilent. Devine à qui elle est.', intrus: '5 sons défilent : 4 viennent de la playlist d\'un même pote, 1 vient d\'un autre. Trouve l\'intrus.', cover: 'La pochette se dévoile petit à petit, le son arrive à la moitié. Trouve le titre.' };
+    const RULES = { who: 'Un son joue. Trouve dans quelle playlist il est. Ça peut être plusieurs personnes.', blind: 'Un son joue. Trouve lequel c\'est parmi 4, le plus vite possible.', year: 'Un son joue. Devine l\'année où il est sorti.', playlist: '4 sons d\'une même playlist défilent. Devine à qui elle est.', intrus: '5 sons défilent : 4 viennent de la playlist d\'un même pote, 1 vient d\'un autre. Trouve l\'intrus.', cover: 'La pochette se dévoile petit à petit, puis le son arrive. Trouve le titre.' };
     const dn = rd.duel ? rd.duel.map((id) => esc(nameOf(id) || '?')) : null;
-    $('pIntro').innerHTML = rd.duel
-      ? `<div class="ic">⚔️</div><div class="k">Manche ${rd.i + 1} sur ${total} · ${MODES[type].name}</div><h2>Duel surprise&nbsp;!</h2><p><b>${dn[0]}</b> contre <b>${dn[1]}</b>. Le plus rapide gagne, les autres parient sur le gagnant.</p>`
-      : `<div class="ic">${MODES[type].ic}</div><div class="k">Manche ${rd.i + 1} sur ${total}</div><h2>${MODES[type].name}</h2><p>${RULES[type]}</p>`;
+    const jokerTip = rd.i === 0 ? '<div class="tip"><b>🃏 Tu as 2 jokers</b>Quand tu es sûr de toi, touche « Joker » <b>avant</b> de répondre. Bonne réponse : tes points comptent double. Mauvaise : tu perds 50 points.</div>' : '';
+    $('pIntro').innerHTML = (rd.duel
+      ? `<div class="ic">⚔️</div><div class="k">Manche ${rd.i + 1} sur ${total} · ${MODES[type].name}</div><h2>Duel surprise&nbsp;!</h2><p><b>${dn[0]}</b> contre <b>${dn[1]}</b>. Le plus rapide gagne, les autres parient sur le gagnant.</p>${rd.gate ? `<p>${RULES[type]}</p>` : ''}`
+      : `<div class="ic">${MODES[type].ic}</div><div class="k">Manche ${rd.i + 1} sur ${total}</div><h2>${MODES[type].name}</h2><p>${RULES[type]}</p>`) + jokerTip + (rd.gate ? '<button class="btn main" id="gateBtn">J\'ai lu ✓</button><div class="gatewho" id="gateWho"></div>' : '');
+    renderGate();
     S.clip = false; S.blurPx = null;
     $('conf').innerHTML = ''; // no confetti from the last round on top of the next one
     const art = rd.track?.art;
@@ -827,7 +832,7 @@ function renderPlay(fresh) {
     if (type === 'year' && art) ambient(art);
     const body = $('pBody'); body._h = null; body.innerHTML = '';
     const jokerLeft = me?.jokers ?? 2;
-    const extras = (bluff) => (!jokerLeft && !bluff) ? '' : `<div class="extras" id="pExtras">${jokerLeft > 0 ? `<button class="xbtn" id="pJoker">🃏 Joker x2 <small>${jokerLeft} restant${jokerLeft > 1 ? 's' : ''}</small></button>` : ''}${bluff ? '<button class="xbtn" id="pBluff">🎭 Je bluffe</button>' : ''}</div><div class="xhint" id="pXHint"></div>`;
+    const extras = () => !jokerLeft ? '' : `<div class="extras" id="pExtras">${jokerLeft > 0 ? `<button class="xbtn" id="pJoker">🃏 Joker x2 <small>${jokerLeft} restant${jokerLeft > 1 ? 's' : ''}</small></button>` : ''}</div><div class="xhint" id="pXHint"></div>`;
     const choicesHTML = () => `<div class="choices" id="pChoices">${rd.choices.map((c, i) => `<button class="vote choice kr enter" style="--d:${[0, 50, 90, 120][i]}ms" data-c="${i}"><span class="lt">${'ABCD'[i]}</span><span class="ct"><b>${esc(shortTitle(c.t ?? c))}</b><small>${esc(c.a || '')}</small></span></button>`).join('')}</div>`;
     const duelBar = inDuel(rd) ? `<div class="duelbar">⚔️ Duel contre ${esc(nameOf(rd.duel.find((x) => x !== pid)) || '?')} · le plus rapide gagne</div>` : '';
     if (isMine(rd)) {
@@ -838,13 +843,13 @@ function renderPlay(fresh) {
     } else if (isBettor(rd)) {
       body.innerHTML = `<div class="duel">${av(byId(rd.duel[0]) || { name: nameOf(rd.duel[0]) })}<span>vs</span>${av(byId(rd.duel[1]) || { name: nameOf(rd.duel[1]) })}</div><div class="q">Qui va gagner le duel&nbsp;?</div><div class="grid" id="pBets">${rd.duel.map((id) => { const p = byId(id) || { id, name: nameOf(id) }; return `<button class="vote" data-bet="${id}" style="--sel:${color(p)}">${av(p)}<span>${esc(p.name)}</span></button>`; }).join('')}</div><div class="xhint">+60 si ton champion gagne</div>`;
     } else if (type === 'blind' || type === 'cover') {
-      body.innerHTML = `${duelBar}<div class="q">${type === 'cover' ? 'C\'est quel son&nbsp;?' : 'C\'est quoi ce titre&nbsp;?'}</div>${type === 'cover' ? '<div class="qsub" id="pCoverNote">🎵 Le son arrive à la moitié du temps</div>' : ''}${extras(false)}${choicesHTML()}`;
+      body.innerHTML = `${duelBar}<div class="q">${type === 'cover' ? 'C\'est quel son&nbsp;?' : 'C\'est quoi ce titre&nbsp;?'}</div>${type === 'cover' ? '<div class="qsub" id="pCoverNote">🎵 Le son arrive dans un instant</div>' : ''}${extras()}${choicesHTML()}`;
     } else if (type === 'year') {
-      body.innerHTML = `${duelBar}<div class="nowsong"><b>${esc(shortTitle(rd.track?.title || ''))}</b><small>${esc(rd.track?.artist || '')}</small></div><div class="q">C'est sorti quand&nbsp;?</div>${extras(false)}<div class="choices years" id="pChoices">${rd.choices.map((y, i) => `<button class="vote choice kr enter" style="--d:${[0, 50, 90, 120][i]}ms" data-c="${i}"><b class="yr">${esc(y)}</b></button>`).join('')}</div>`;
+      body.innerHTML = `${duelBar}<div class="nowsong"><b>${esc(shortTitle(rd.track?.title || ''))}</b><small>${esc(rd.track?.artist || '')}</small></div><div class="q">C'est sorti quand&nbsp;?</div>${extras()}<div class="choices years" id="pChoices">${rd.choices.map((y, i) => `<button class="vote choice kr enter" style="--d:${[0, 50, 90, 120][i]}ms" data-c="${i}"><b class="yr">${esc(y)}</b></button>`).join('')}</div>`;
     } else if (type === 'intrus') {
-      body.innerHTML = `${cardsHTML(true)}<div class="q">Lequel est l'intrus&nbsp;?</div><div class="xhint" id="pIntrHint">Écoute les 5 sons, puis touche celui qui ne vient pas de la même playlist</div>${extras(false)}<div class="qsub" style="margin-top:4px">Bonus +50 : l'intrus vient de qui&nbsp;?</div><div class="grid mini" id="pVotes"></div><button class="btn main submit" id="pSend" disabled>Valider</button>`;
+      body.innerHTML = `${cardsHTML(true)}<div class="q">Lequel est l'intrus&nbsp;?</div><div class="xhint" id="pIntrHint">Écoute les 5 sons, puis touche celui qui ne vient pas de la même playlist</div>${extras()}<div class="qsub" style="margin-top:4px">Bonus +50 : l'intrus vient de qui&nbsp;?</div><div class="grid mini" id="pVotes"></div><button class="btn main submit" id="pSend" disabled>Valider</button>`;
     } else {
-      body.innerHTML = `${type === 'playlist' ? cardsHTML(false) : ''}<div class="q">${type === 'playlist' ? 'C\'est la playlist de qui ?' : 'C\'est le son de qui ?'}</div>${type === 'who' ? '<div class="qsub">Ça peut être plusieurs personnes</div>' : ''}${type === 'who' ? extras(true) : ''}<div class="grid" id="pVotes"></div>${type === 'who' ? '<button class="btn main submit" id="pSend" disabled>Valider</button>' : ''}`;
+      body.innerHTML = `${type === 'playlist' ? cardsHTML(false) : ''}<div class="q">${type === 'playlist' ? 'C\'est la playlist de qui ?' : 'C\'est le son de qui ?'}</div>${type === 'who' ? '<div class="qsub">Ça peut être plusieurs personnes</div>' : ''}${type === 'who' ? extras() : ''}<div class="grid" id="pVotes"></div>${type === 'who' ? '<button class="btn main submit" id="pSend" disabled>Valider</button>' : ''}`;
     }
     S.cardsShown = -1;
   }
@@ -864,8 +869,7 @@ function renderPlay(fresh) {
   const ch = $('pChoices');
   if (ch) { ch.querySelectorAll('.choice').forEach((b) => b.classList.toggle('sel', mv.sel.includes(+b.dataset.c))); ch.classList.toggle('locked', mv.sent); }
   const jb = $('pJoker'); if (jb) { jb.classList.toggle('on', mv.joker); jb.disabled = mv.sent; }
-  const bb = $('pBluff'); if (bb) { bb.classList.toggle('on', mv.bluff); bb.disabled = mv.sent; }
-  const xh = $('pXHint'); if (xh) { const t = mv.joker ? 'Joker armé : points x2 si tu as bon, -50 si tu te trompes' : mv.bluff ? 'Fais genre c\'est ton son devant les autres : +30 pour chaque pote qui vote pour toi' : ''; if (xh.textContent !== t) xh.textContent = t; }
+  const xh = $('pXHint'); if (xh) { const t = mv.sent ? '' : mv.joker ? 'Joker activé ! Réponds : x2 si c\'est bon, -50 si c\'est faux' : 'Sûr de toi ? Active-le avant de répondre : points x2, mais -50 si c\'est faux'; if (xh.textContent !== t) xh.textContent = t; }
   const send = $('pSend');
   if (send) {
     const ready = type === 'intrus' ? Number.isInteger(mv.sel[0]) : mv.sel.length > 0;
@@ -875,6 +879,25 @@ function renderPlay(fresh) {
   $('pNote').textContent = playNote(rd);
   renderVoted();
 }
+// "J'ai lu": the round starts when everybody has read the rules
+function renderGate() {
+  const rd = S.room?.round; const btn = $('gateBtn'); if (!btn || !rd) return;
+  const ok = new Set(S.ready.map((v) => v.player_id));
+  const wait = S.players.filter((p) => online(p.id) && !asleep(p.id));
+  const left = wait.filter((p) => !ok.has(p.id));
+  const mine = ok.has(pid) || !rd.gate;
+  btn.disabled = mine; const lbl = !rd.gate ? 'C\'est parti !' : mine ? 'Prêt ✓' : 'J\'ai lu ✓'; if (btn.textContent !== lbl) btn.textContent = lbl;
+  const txt = !rd.gate ? '' : mine && left.length && left.length <= 3 ? `On attend ${left.map((p) => p.name).join(', ')}` : `${wait.length - left.length}/${wait.length} prêts`;
+  if ($('gateWho').textContent !== txt) $('gateWho').textContent = txt;
+}
+$('pIntro').addEventListener('click', async (e) => {
+  const rd = S.room?.round;
+  if (!e.target.closest('#gateBtn') || !rd?.gate || S.ready.some((v) => v.player_id === pid)) return;
+  const i = rd.i;
+  S.ready.push({ player_id: pid, round_idx: 100000 + i }); buzz(10); sfx('pop'); renderGate();
+  const { error } = await sb.from('votes').upsert({ room_code: S.code, round_idx: 100000 + i, player_id: pid, guesses: [] });
+  if (error && S.room?.round?.i === i) { S.ready = S.ready.filter((v) => v.player_id !== pid); renderGate(); toast('Pas envoyé, réessaie'); }
+});
 // the owner of the song also "votes" at a random moment, so the dots never give the answer away
 function fakeDone(rd, id) { let h = 7; for (const c of id + ':' + rd.i) h = (h * 31 + c.charCodeAt(0)) | 0; return now() > rd.t0 + 1800 + (Math.abs(h) % 5000); }
 function renderVoted() {
@@ -892,7 +915,7 @@ async function sendVote(rd, sel) {
   buzz([10, 30, 10]); sfx('pop');
   if (!S.votes.some((v) => v.player_id === pid)) S.votes.push({ player_id: pid, guesses: sel }); renderVoted();
   const guessId = typeof sel[0] === 'string' ? sel[0] : null;
-  const { error } = await sb.from('votes').upsert({ room_code: S.code, round_idx: rd.i, player_id: pid, guess_id: guessId, guesses: sel, joker: !!mv.joker && !isBettor(rd), bluff: !!mv.bluff && rd.type === 'who', voted_at: new Date(now()).toISOString() });
+  const { error } = await sb.from('votes').upsert({ room_code: S.code, round_idx: rd.i, player_id: pid, guess_id: guessId, guesses: sel, joker: !!mv.joker && !isBettor(rd), bluff: false, voted_at: new Date(now()).toISOString() });
   if (error) { mv.sent = false; renderPlay(false); toast('Réponse pas envoyée, réessaie'); }
   refreshVotes();
 }
@@ -900,7 +923,6 @@ $('pBody').addEventListener('click', (e) => {
   const rd = S.room?.round; if (!rd || rd.phase !== 'play' || isMine(rd)) return;
   const mv = S.myVotes[rd.i]; if (!mv || mv.sent) return;
   if (e.target.closest('#pJoker')) { mv.joker = !mv.joker; buzz(8); sfx('card'); renderPlay(false); return; }
-  if (e.target.closest('#pBluff')) { mv.bluff = !mv.bluff; buzz(8); sfx('card'); renderPlay(false); return; }
   if (e.target.closest('#pSend')) {
     if (rd.type === 'intrus') { if (Number.isInteger(mv.sel[0])) sendVote(rd, [mv.sel[0], mv.sel[1] || null]); }
     else if (mv.sel.length) sendVote(rd, mv.sel.slice());
@@ -958,6 +980,8 @@ function renderReveal() {
   const me = byId(pid);
   if (S.revealDrawn !== rd.i) {
     S.revealDrawn = rd.i;
+    S.miss = S.miss || {};
+    if (!rd.void) res.forEach((x) => { if (x.role !== 'owner') S.miss[x.id] = x.guesses?.length ? 0 : (S.miss[x.id] || 0) + 1; });
     // L'intrus: the odd song plays during the results. Pochette floutée: if everyone answered before the music came in, it plays now
     if (wantsAudio() && !rd.void) {
       if (type === 'intrus' && rd.cards?.[rd.answer]?.preview) { clearTimeout(playTimer); playClip(rd.cards[rd.answer].preview); S.clip = true; }
@@ -1093,7 +1117,7 @@ async function renderAwards(ps) {
   const fire = best((p) => st(p).best, 3);
   if (fire) out.push({ t: '🔥 En feu', who: [fire.p], d: `série de ${fire.v} bonnes réponses` });
   const bluff = best((p) => st(p).fooled, 1);
-  if (bluff) out.push({ t: '🎭 Roi du bluff', who: [bluff.p], d: `a piégé les autres ${bluff.v} fois` });
+  if (bluff) out.push({ t: '🤫 Bien caché', who: [bluff.p], d: `a piégé les autres ${bluff.v} fois` });
   const joker = best((p) => st(p).jok, 1);
   if (joker) out.push({ t: '🃏 Flambeur', who: [joker.p], d: `${joker.v} joker${joker.v > 1 ? 's' : ''} gagnant${joker.v > 1 ? 's' : ''}` });
   if (ps.length >= 3) {
@@ -1152,7 +1176,7 @@ function tick() {
         if (rd.type === 'intrus' && Number.isInteger(mv.sel[0])) sendVote(rd, [mv.sel[0], mv.sel[1] || null]);
       }
       if (rd.type === 'intrus') { const h = $('pIntrHint'); const t = S.cardsShown >= (rd.cards?.length || 5) ? 'Touche un son pour le réécouter et le choisir' : 'Écoute les 5 sons, puis touche celui qui ne vient pas de la même playlist'; if (h && h.textContent !== t) h.textContent = t; }
-      if (rd.type === 'cover') { const cn = $('pCoverNote'); const nt = t < audioT0(rd) ? '🎵 Le son arrive à la moitié du temps' : '🎵 Écoute bien, le son est là'; if (cn && cn.textContent !== nt) cn.textContent = nt; }
+      if (rd.type === 'cover') { const cn = $('pCoverNote'); const nt = t < audioT0(rd) ? '🎵 Le son arrive dans un instant' : '🎵 Écoute bien, le son est là'; if (cn && cn.textContent !== nt) cn.textContent = nt; }
       if (rd.type === 'cover') {
         // the cover sharpens slowly: very blurry at the start, sharp at the end
         const p = pre > 0 ? 0 : Math.min(1, -pre / rd.dur);
@@ -1376,7 +1400,7 @@ function newRound(i, q, ids) {
   const t = q[i];
   const base = (S.room.settings.time || 20) * 1000;
   const here = (id) => !S.players.length || !!byId(id);
-  const dur = t.type === 'playlist' ? Math.max(base, 16000) : t.type === 'intrus' ? Math.max(base, 20000) : t.type === 'cover' ? Math.max(base, 15000) : base;
+  const dur = t.type === 'playlist' ? Math.max(base, 16000) : t.type === 'intrus' ? Math.max(base, 20000) : t.type === 'cover' ? Math.min(base, 15000) : base;
   const r = { i, type: t.type, phase: 'play', t0: Math.round(now() + LEAD_MS), dur, ids: ids.filter(here), track: { preview: t.preview } };
   if (t.type === 'who') r.owners = (t.owners || []).filter(here);
   if (isQuiz(t.type)) r.choices = t.choices;
@@ -1388,6 +1412,11 @@ function newRound(i, q, ids) {
   const prev = S.room.round;
   const fighters = shuffle(S.players.map((p) => p.id).filter(online));
   if (isQuiz(t.type) && i >= 2 && fighters.length >= 3 && !prev?.duel && Math.random() < 0.18) r.duel = fighters.slice(0, 2);
+  // the first time a mode (or a duel) shows up, everybody gets the time to read the rules
+  const seen = i > 0 ? prev?.seen || [] : [];
+  const fresh = [t.type, r.duel ? 'duel' : null].filter((k) => k && !seen.includes(k));
+  r.seen = [...seen, ...fresh];
+  if (fresh.length) { r.gate = true; r.t0 = Math.round(now() + GATE_MS); }
   return r;
 }
 async function reveal(i) {
@@ -1555,8 +1584,16 @@ setInterval(() => {
     return;
   }
   if (rd.phase === 'play') {
+    if (rd.gate && rd.t0 - t > 4500 && S.gateFor !== rd.i) {
+      const wait = S.players.map((p) => p.id).filter((id) => online(id) && !asleep(id));
+      if (wait.length && wait.every((id) => S.ready.some((v) => v.player_id === id)) && t > (S.gateAt || 0) + grace) {
+        S.gateFor = rd.i;
+        sb.from('rooms').update({ round: { ...rd, gate: false, t0: Math.round(now() + 3600) } }).eq('code', S.code).eq('round->>i', String(rd.i)).eq('round->>phase', 'play').eq('round->>gate', 'true')
+          .then(({ error }) => { if (error) S.gateFor = null; refreshRoom(); });
+      }
+    }
     const done = new Set(S.votes.map((v) => v.player_id));
-    const vs = voterIds(rd);
+    const vs = voterIds(rd).filter((id) => !asleep(id) || done.has(id));
     const all = vs.length > 0 && vs.every((id) => done.has(id));
     const gone = (rd.type === 'who' && !(rd.owners || []).some((id) => byId(id))) || ((rd.type === 'playlist' || rd.type === 'intrus') && !byId(rd.target));
     if (t > rd.t0 + rd.dur + 300 + grace || (all && t > rd.t0 + 300 + grace) || (gone && t > rd.t0 - LEAD_MS + 1500 + grace)) reveal(rd.i);
