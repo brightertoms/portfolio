@@ -388,7 +388,7 @@ $('doCreate').onclick = async () => {
     store.set('settings', JSON.stringify(settings));
     const { error } = await sb.from('players').upsert({ id: pid, room_code: code, name, color: 0, playlist: null, tracks: null, score: 0, last_gain: 0, joined_at: new Date().toISOString(), avatar: myAvatar, avatar_v: myAvatar ? Date.now() : null });
     if (error) throw error;
-    await enterRoom(code);
+    await enterRoom(code); autoList();
   } catch (e) {
     console.error(e); setErr('cErr', 'Impossible de créer la partie. Vérifie ta connexion et réessaie.');
   } finally { busy(btn, false, 'Créer la partie'); }
@@ -417,7 +417,7 @@ $('doJoin').onclick = async () => {
       const { error } = await sb.from('players').upsert({ id: pid, room_code: code, name, color: c % COLORS.length, playlist: null, tracks: null, score: 0, last_gain: 0, joined_at: new Date().toISOString(), avatar: myAvatar, avatar_v: myAvatar ? Date.now() : null });
       if (error) throw error;
     }
-    await enterRoom(code);
+    await enterRoom(code); autoList();
   } catch (e) {
     console.error(e); setErr('jErr', 'Impossible de rejoindre. Vérifie ta connexion et réessaie.');
   } finally { busy(btn, false, 'Rejoindre'); }
@@ -521,7 +521,7 @@ $('plist').addEventListener('click', (e) => {
 function guard() { if (!history.state?.g) history.pushState({ g: 1 }, ''); }
 addEventListener('popstate', () => {
   if (S.code) { guard(); if ($('sheet').classList.contains('on')) closeSheet(); else askLeave(); }
-  else if (S.screen === 'create' || S.screen === 'join') show('home');
+  else if ($('sheet').classList.contains('on')) { guard(); closeSheet(); } else if (['create', 'join', 'auth', 'account'].includes(S.screen)) show('home');
 });
 $('invite').onclick = async () => {
   const url = location.origin + location.pathname + '?code=' + S.code;
@@ -582,6 +582,7 @@ $('photoIn').addEventListener('change', async (e) => {
   const f = e.target.files?.[0]; if (!f) return;
   const url = await openCrop(f); if (!url) return;
   myAvatar = url; store.set('avatar', url); showPick(); buzz(15);
+  if (ACC.user) au.from('profiles').update({ avatar: url }).eq('id', ACC.user.id).then(() => { }); drawAccount();
   if (pickCb) await pickCb(url);
 });
 $('cPick').onclick = () => pickPhoto();
@@ -607,24 +608,28 @@ const ERRS = {
   EMPTY: 'Cette playlist est vide.',
   NO_DATA: 'Impossible de lire cette playlist. Vérifie qu\'elle est publique ou essaie une autre.',
 };
+async function readLink(url) {
+  const { data, error } = await sb.functions.invoke('playlist', { body: { url } });
+  if (error) {
+    let code = 'NO_DATA';
+    try { code = (await error.context.json()).error || code; } catch { }
+    throw new Error(code);
+  }
+  const seen = new Set();
+  const tracks = data.tracks.filter((t) => { const k = songKey(t); if (seen.has(k)) return false; seen.add(k); return true; });
+  return { playlist: { name: data.name || 'Ma playlist', cover: data.cover || '', source: data.source, count: tracks.length }, tracks };
+}
 async function addPlaylist() {
   const inp = $('plUrl'); const btn = $('plAdd');
   const url = inp.value.trim();
   if (!url) return setErr('plErr', 'Colle d\'abord le lien de ta playlist');
   setErr('plErr'); busy(btn, true, '<span class="spinner"></span>');
   try {
-    const { data, error } = await sb.functions.invoke('playlist', { body: { url } });
-    if (error) {
-      let code = 'NO_DATA';
-      try { code = (await error.context.json()).error || code; } catch { }
-      throw new Error(code);
-    }
-    const seen = new Set();
-    const tracks = data.tracks.filter((t) => { const k = songKey(t); if (seen.has(k)) return false; seen.add(k); return true; });
-    const playlist = { name: data.name || 'Ma playlist', cover: data.cover || '', source: data.source, count: tracks.length };
+    const { playlist, tracks } = await readLink(url);
     const { error: e2 } = await sb.from('players').update({ playlist, tracks }).eq('id', pid);
     if (e2) throw new Error('NET');
     toast(`${tracks.length} sons trouvés 🎶`); sfx('good'); buzz(20);
+    if (ACC.user) saveList({ ...playlist, url }, tracks).then(() => toast('Enregistrée dans ton compte'), () => { });
     await refreshPlayers();
   } catch (e) {
     setErr('plErr', ERRS[e.message] || 'Ça n\'a pas marché. Vérifie le lien et réessaie.');
@@ -634,29 +639,31 @@ async function addPlaylist() {
 const MIN_SONGS = 3, MAX_SONGS = 100;
 let mySongs = [];
 try { const v = JSON.parse(store.get('songs') || '[]'); if (Array.isArray(v)) mySongs = v.filter((t) => t?.id && t.title && t.artist); } catch { }
-function openPicker() {
-  const me = byId(pid);
-  if (S.room?.status !== 'lobby' || !me) return;
+const ACC_DRAFTS = new Map(); // changes not saved yet, if the sheet was closed too fast
+// o = { key, name, tracks, save }: a playlist of the account; without o: my songs for this game
+function openPicker(o) {
+  if (!o && (S.room?.status !== 'lobby' || !byId(pid))) return;
+  let cur = o ? (ACC_DRAFTS.get(o.key) || o.tracks).slice() : mySongs;
   let found = [], state = 'idle', seq = 0, timer = null, sending = false;
-  openSheet(`<h3>Choisis tes sons</h3><input class="input" id="mkQ" type="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Titre ou artiste" aria-label="Chercher un son"><div class="mklab" id="mkLab"></div><div class="mk" id="mkList"></div><button class="btn main" id="mkOk"></button>`, (box) => {
-    S.picking = true;
+  openSheet(`<h3>${o ? (o.name ? 'Modifier ma playlist' : 'Nouvelle playlist') : 'Choisis tes sons'}</h3>${o ? `<input class="input" id="mkName" maxlength="60" placeholder="Nom de la playlist" aria-label="Nom de la playlist" value="${esc(o.name)}">` : ''}<input class="input" id="mkQ" type="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Titre ou artiste" aria-label="Chercher un son"><div class="mklab" id="mkLab"></div><div class="mk" id="mkList"></div><button class="btn main" id="mkOk"></button>`, (box) => {
+    S.picking = !o || !!S.code;
     box.querySelector('[data-close]').textContent = 'Fermer';
     const q = box.querySelector('#mkQ'), list = box.querySelector('#mkList'), lab = box.querySelector('#mkLab'), ok = box.querySelector('#mkOk');
-    const keep = () => store.set('songs', JSON.stringify(mySongs));
-    const has = (t) => { const k = songKey(t); return mySongs.some((x) => songKey(x) === k); };
+    const keep = () => { if (o) ACC_DRAFTS.set(o.key, cur.slice()); else { mySongs = cur; store.set('songs', JSON.stringify(cur)); } };
+    const has = (t) => { const k = songKey(t); return cur.some((x) => songKey(x) === k); };
     const row = (t, i, on, mine) => `<button class="mkrow${on ? ' on' : ''}" data-${mine ? 'del' : 'add'}="${i}" aria-label="${on ? 'Retirer' : 'Ajouter'} ${esc(t.title)}">${t.art ? `<img src="${esc(t.art)}" alt="" loading="lazy">` : '<span class="ph"></span>'}<span class="tx"><b>${esc(t.title)}</b><small>${esc(t.artist)}</small></span><span class="mkic">${mine ? '✕' : on ? '✓' : '+'}</span></button>`;
     const foot = () => {
-      const n = mySongs.length;
+      const n = cur.length;
       if (sending) return;
       ok.disabled = n < MIN_SONGS;
-      ok.textContent = n < MIN_SONGS ? `Encore ${MIN_SONGS - n} son${MIN_SONGS - n > 1 ? 's' : ''} minimum` : `Valider mes ${n} sons`;
+      ok.textContent = n < MIN_SONGS ? `Encore ${MIN_SONGS - n} son${MIN_SONGS - n > 1 ? 's' : ''} minimum` : o ? `Enregistrer (${n} sons)` : `Valider mes ${n} sons`;
     };
-    const count = () => { const n = mySongs.length; lab.textContent = state === 'found' && n ? `${n} son${n > 1 ? 's' : ''} dans ta liste` : ''; foot(); };
+    const count = () => { const n = cur.length; lab.textContent = state === 'found' && n ? `${n} son${n > 1 ? 's' : ''} dans ta liste` : ''; foot(); };
     const draw = () => {
-      const per = S.room?.settings?.per || 10; const n = mySongs.length;
+      const per = S.room?.settings?.per || 10; const n = cur.length;
       if (state === 'idle') {
-        lab.textContent = n ? `Tes sons · ${n}${n < per ? ` (l'idéal : ${per})` : ''}` : '';
-        list.innerHTML = n ? mySongs.map((t, i) => row(t, i, true, true)).join('') : `<p class="mkmsg">Cherche un titre ou un artiste, puis touche les sons que tu écoutes le plus. L'idéal pour cette partie : ${per} sons.</p>`;
+        lab.textContent = n ? `Tes sons · ${n}${n < per ? ` (l'idéal : ${per}${o ? ' ou plus' : ''})` : ''}` : '';
+        list.innerHTML = n ? cur.map((t, i) => row(t, i, true, true)).join('') : `<p class="mkmsg">Cherche un titre ou un artiste, puis touche les sons que tu écoutes le plus. L'idéal : ${o ? 'au moins 10' : per} sons.</p>`;
       } else {
         count();
         list.innerHTML = state === 'busy' ? '<p class="mkmsg"><span class="spinner"></span></p>'
@@ -681,12 +688,12 @@ function openPicker() {
     list.addEventListener('click', (e) => {
       const b = e.target.closest('.mkrow'); if (!b || sending) return;
       const top = list.scrollTop;
-      if (b.dataset.del != null) mySongs.splice(+b.dataset.del, 1);
+      if (b.dataset.del != null) cur.splice(+b.dataset.del, 1);
       else {
         const t = found[+b.dataset.add]; if (!t) return;
-        if (has(t)) { const k = songKey(t); mySongs = mySongs.filter((x) => songKey(x) !== k); }
-        else if (mySongs.length >= MAX_SONGS) return toast(`${MAX_SONGS} sons maximum`);
-        else mySongs.push(t);
+        if (has(t)) { const k = songKey(t); cur = cur.filter((x) => songKey(x) !== k); }
+        else if (cur.length >= MAX_SONGS) return toast(`${MAX_SONGS} sons maximum`);
+        else cur.push(t);
         const on = has(t); // only this row changes, the list doesn't blink
         b.classList.toggle('on', on); b.querySelector('.mkic').textContent = on ? '✓' : '+'; b.setAttribute('aria-label', `${on ? 'Retirer' : 'Ajouter'} ${t.title}`);
         keep(); buzz(8); sfx('card'); count(); return;
@@ -694,25 +701,220 @@ function openPicker() {
       keep(); buzz(8); sfx('card'); draw(); list.scrollTop = top;
     });
     ok.onclick = async () => {
-      if (sending || mySongs.length < MIN_SONGS) return;
+      if (sending || cur.length < MIN_SONGS) return;
       sending = true; busy(ok, true, '<span class="spinner"></span>');
-      const n = mySongs.length;
-      const playlist = { name: 'Mes sons', cover: mySongs[0].art || '', source: 'manual', count: n };
-      const { error } = await sb.from('players').update({ playlist, tracks: mySongs }).eq('id', pid);
+      const n = cur.length;
+      if (o) {
+        try { await o.save(box.querySelector('#mkName').value.trim() || 'Mes sons', cur); ACC_DRAFTS.delete(o.key); sending = false; closeSheet(); toast('Playlist enregistrée 🎶'); sfx('good'); buzz(20); }
+        catch (e) { sending = false; foot(); toast(listErr(e)); }
+        return;
+      }
+      const playlist = { name: 'Mes sons', cover: cur[0].art || '', source: 'manual', count: n };
+      const { error } = await sb.from('players').update({ playlist, tracks: cur }).eq('id', pid);
       sending = false;
       if (error) { foot(); return toast('Pas enregistré, réessaie'); }
       if (S.picking) closeSheet();
       toast(`${n} sons ajoutés 🎶`); sfx('good'); buzz(20);
+      if (ACC.user) { const same = ACC.lists.find((x) => x.source === 'manual' && x.name === 'Mes sons'); saveList({ name: 'Mes sons', cover: playlist.cover, source: 'manual' }, cur, same?.id).catch(() => { }); }
       S.mineKey = null; refreshPlayers();
     };
     draw();
-    setTimeout(() => { if (S.picking && !mySongs.length) q.focus(); }, 380);
+    setTimeout(() => { if (!o && S.picking && !cur.length) q.focus(); }, 380);
   });
 }
 async function removePlaylist() {
   await sb.from('players').update({ playlist: null, tracks: null }).eq('id', pid);
   await refreshPlayers();
 }
+
+// ================= accounts =================
+// a separate connection: the game itself keeps working the same way with or without an account
+const au = supabase.createClient(SB_URL, SB_KEY, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, storageKey: 'onrepeat-auth' + SLOT } });
+const ACC = { user: null, profile: null, lists: [], v: 0, ready: false };
+const MAX_LISTS = 20;
+const AERR = {
+  EMAIL_USED: 'Cet e-mail a déjà un compte. Connecte-toi, ou choisis « Mot de passe oublié ».', BAD_EMAIL: 'Cet e-mail n\'a pas l\'air valide.', NO_PSEUDO: 'Choisis un pseudo.',
+  WEAK: 'Ton mot de passe doit faire au moins 8 caractères.', SLOW: 'Trop d\'essais d\'un coup. Attends un peu et réessaie.',
+  NO_MAIL: 'L\'envoi d\'e-mails n\'est pas encore activé. Demande à Tom de t\'aider.', MAIL_FAILED: 'L\'e-mail n\'est pas parti. Réessaie dans un moment.',
+};
+async function fnErr(error) { try { return (await error.context.json()).error || 'NET'; } catch { return 'NET'; } }
+async function callAccount(body) { const { data, error } = await au.functions.invoke('account', { body }); if (error) throw new Error(await fnErr(error)); return data; }
+
+async function loadAccount() {
+  try {
+    const { data } = await au.auth.getSession();
+    const user = data?.session?.user || null;
+    if (!user) { Object.assign(ACC, { user: null, profile: null, lists: [] }); return; }
+    const [p, l] = await Promise.all([
+      au.from('profiles').select('id,pseudo,avatar,active_playlist').eq('id', user.id).maybeSingle(),
+      au.from('playlists').select('id,name,cover,source,url,count,updated_at').order('updated_at', { ascending: false }),
+    ]);
+    if (p.error || l.error) { ACC.user = user; return; } // no network: we try again later
+    if (!p.data) { await au.auth.signOut({ scope: 'local' }); Object.assign(ACC, { user: null, profile: null, lists: [] }); return; } // deleted account
+    Object.assign(ACC, { user, profile: p.data, lists: l.data });
+    store.set('name', p.data.pseudo);
+    if (!S.code) $('cName').value = $('jName').value = p.data.pseudo;
+    if (p.data.avatar) { myAvatar = p.data.avatar; store.set('avatar', myAvatar); showPick(); }
+    else if (myAvatar) au.from('profiles').update({ avatar: myAvatar }).eq('id', user.id).then(() => { });
+  } finally { ACC.ready = true; ACC.v++; drawAccount(); if (S.room?.status === 'lobby') renderLobby(); }
+}
+const activeList = () => ACC.lists.find((x) => x.id === ACC.profile?.active_playlist) || ACC.lists[0] || null;
+async function setActive(id) {
+  if (!ACC.profile || ACC.profile.active_playlist === id) return;
+  ACC.profile.active_playlist = id; ACC.v++; drawAccount();
+  const { error } = await au.from('profiles').update({ active_playlist: id }).eq('id', ACC.user.id);
+  if (error) toast('Pas enregistré, réessaie');
+}
+// keeps a list in the account; the same link (or the same id) is updated instead of being added twice
+async function saveList(l, tracks, id) {
+  const old = id ? ACC.lists.find((x) => x.id === id) : l.url ? ACC.lists.find((x) => x.url === l.url) : null;
+  const row = { name: String(l.name || 'Ma playlist').trim().slice(0, 80) || 'Ma playlist', cover: l.cover || '', source: l.source || 'manual', url: l.url || null, count: tracks.length, tracks, updated_at: new Date().toISOString() };
+  if (!old && ACC.lists.length >= MAX_LISTS) throw new Error('MAX');
+  const cols = 'id,name,cover,source,url,count,updated_at';
+  const { data, error } = old ? await au.from('playlists').update(row).eq('id', old.id).select(cols).single() : await au.from('playlists').insert(row).select(cols).single();
+  if (error) throw error;
+  ACC.lists = [data, ...ACC.lists.filter((x) => x.id !== data.id)]; ACC.v++;
+  await setActive(data.id); drawAccount();
+  return data;
+}
+async function listTracks(id) { const { data, error } = await au.from('playlists').select('tracks').eq('id', id).single(); if (error) throw error; return data.tracks; }
+// puts one of my saved lists in the game I'm in
+let using = null;
+async function useList(id) {
+  const l = ACC.lists.find((x) => x.id === id); if (!l || using || !S.code) return;
+  using = id; const code = S.code; ACC.v++; renderLobby();
+  try {
+    const tracks = await listTracks(id);
+    if (S.code !== code || S.room?.status !== 'lobby') return;
+    const { error } = await sb.from('players').update({ playlist: { name: l.name, cover: l.cover, source: l.source, count: tracks.length, lid: l.id }, tracks }).eq('id', pid).eq('room_code', code);
+    if (error) throw error;
+    setActive(id); toast(`${l.name} : ${tracks.length} sons 🎶`); sfx('good'); refreshPlayers();
+  } catch { toast('Playlist pas chargée, réessaie'); }
+  finally { using = null; ACC.v++; if (S.room?.status === 'lobby') renderLobby(); }
+}
+function autoList() { const l = ACC.user && activeList(); if (l && S.room?.status === 'lobby' && !byId(pid)?.playlist) useList(l.id); }
+
+const coverHTML = (c) => (c ? `<img src="${esc(c)}" alt="" loading="lazy">` : '<span class="ph"></span>');
+const listRow = (l, on, busyId) => `<button class="mkrow plrow${on ? ' on' : ''}" data-list="${l.id}">${coverHTML(l.cover)}<span class="tx"><b>${esc(l.name)}</b><small>${l.count} sons · ${SOURCES[l.source] || ''}</small></span><span class="mkic">${busyId === l.id ? '<span class="spinner"></span>' : on ? '✓' : '›'}</span></button>`;
+
+// ----- home button and account screen -----
+function drawAccount() {
+  const b = $('goAcc');
+  b.innerHTML = ACC.user ? `<span class="av" style="background:#fff">${myAvatar ? `<img src="${myAvatar}" alt="">` : initial(ACC.profile?.pseudo)}</span><span>${esc(ACC.profile?.pseudo || 'Mon compte')}</span>` : 'Se connecter';
+  if (S.screen !== 'account' || !ACC.user) { if (S.screen === 'account' && ACC.ready && !ACC.user) show('home'); return; }
+  $('aPick').innerHTML = myAvatar ? `<img src="${myAvatar}" alt="">` : '<span>📷</span>';
+  $('aName').textContent = ACC.profile?.pseudo || ''; $('aMail').textContent = ACC.user.email || '';
+  const act = activeList()?.id;
+  setHTML($('aLists'), ACC.lists.length ? ACC.lists.map((l) => listRow(l, l.id === act)).join('') : '<p class="how" style="padding:6px 8px">Pas encore de playlist. Ajoute tes sons une fois, et tu les retrouves à chaque partie.</p>');
+  $('aHint').hidden = ACC.lists.length < 1;
+}
+function openAccount() { if (ACC.user) { show('account'); drawAccount(); if (!ACC.profile) loadAccount(); } else openAuth('login'); guard(); }
+$('goAcc').onclick = openAccount;
+$('aPick').onclick = () => pickPhoto(drawAccount);
+$('aLists').addEventListener('click', (e) => { const b = e.target.closest('[data-list]'); if (b) openList(b.dataset.list); });
+
+// ----- log in, sign up, forgotten password -----
+const AUTH = {
+  login: { t: 'Se connecter', go: 'Se connecter', f: ['mail', 'pass'] },
+  signup: { t: 'Créer mon compte', go: 'Créer mon compte', f: ['pseudo', 'mail', 'pass'] },
+  forgot: { t: 'Mot de passe oublié', go: 'Recevoir le lien', f: ['mail'], p: 'Entre ton e-mail. Tu reçois un lien pour choisir un nouveau mot de passe.' },
+  reset: { t: 'Nouveau mot de passe', go: 'Enregistrer', f: ['pass'], p: 'Choisis ton nouveau mot de passe, 8 caractères minimum.' },
+};
+let authMode = 'login', resetToken = null, resetOk = false;
+function openAuth(m) {
+  authMode = m; const a = AUTH[m]; setErr('auErr');
+  $('auTitle').textContent = a.t; $('auGo').textContent = a.go; $('auP').textContent = a.p || ''; $('auP').hidden = !a.p; $('auForm').hidden = false; $('auSent').hidden = true;
+  [['mail', 'fMail'], ['pass', 'fPass'], ['pseudo', 'fPseudo']].forEach(([k, id]) => { $(id).hidden = !a.f.includes(k); });
+  $('auPass').autocomplete = m === 'login' ? 'current-password' : 'new-password'; $('auPassHelp').hidden = m !== 'signup';
+  $('auLinks').innerHTML = m === 'login' ? '<button type="button" data-auth="forgot">Mot de passe oublié ?</button><button type="button" data-auth="signup">Pas de compte ? <b>Créer mon compte</b></button>' : m === 'signup' ? '<button type="button" data-auth="login">Déjà un compte ? <b>Se connecter</b></button>' : '<button type="button" data-auth="login">Retour à la connexion</button>';
+  if (m === 'signup' && !$('auPseudo').value) $('auPseudo').value = store.get('name') || '';
+  show('auth');
+}
+$('auLinks').addEventListener('click', (e) => { const b = e.target.closest('[data-auth]'); if (b) openAuth(b.dataset.auth); });
+$('auBackLogin').onclick = () => openAuth('login');
+$('auEye').onclick = () => { const i = $('auPass'); const on = i.type === 'password'; i.type = on ? 'text' : 'password'; $('auEye').textContent = on ? 'Cacher' : 'Voir'; };
+$('auForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const m = authMode; const email = $('auMail').value.trim().toLowerCase(); const password = $('auPass').value; const pseudo = $('auPseudo').value.trim();
+  const f = AUTH[m].f; const bad = (c) => setErr('auErr', AERR[c] || c);
+  if (f.includes('pseudo') && !pseudo) return bad('NO_PSEUDO');
+  if (f.includes('mail') && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) return bad('BAD_EMAIL');
+  if (m === 'login' && !password) return bad('Entre ton mot de passe.');
+  if ((m === 'signup' || m === 'reset') && password.length < 8) return bad('WEAK');
+  setErr('auErr'); const btn = $('auGo'); if (btn.disabled) return; busy(btn, true, '<span class="spinner"></span>');
+  try {
+    if (m === 'forgot') { await callAccount({ action: 'forgot', email }); $('auForm').hidden = $('auP').hidden = true; $('auSent').hidden = false; $('auSentTo').textContent = email; return; }
+    if (m === 'reset') {
+      if (!resetOk) { const { error } = await au.auth.verifyOtp({ type: 'recovery', token_hash: resetToken }); if (error) throw new Error('Ce lien a expiré ou a déjà servi. Demande un nouveau lien.'); resetOk = true; }
+      const { error } = await au.auth.updateUser({ password });
+      if (error) throw new Error(error.code === 'same_password' ? 'Choisis un mot de passe différent de l\'ancien.' : error.code === 'weak_password' ? 'WEAK' : 'NET');
+      resetToken = null; resetOk = false;
+    } else {
+      if (m === 'signup') await callAccount({ action: 'signup', email, password, pseudo });
+      const { error } = await au.auth.signInWithPassword({ email, password });
+      if (error) throw new Error(error.code === 'invalid_credentials' ? 'E-mail ou mot de passe incorrect.' : error.status === 429 ? 'SLOW' : 'NET');
+    }
+    $('auPass').value = ''; await loadAccount(); show('account'); drawAccount();
+    toast(m === 'signup' ? `Bienvenue ${pseudo} 🎉` : m === 'reset' ? 'Mot de passe changé' : `Salut ${ACC.profile?.pseudo || ''} 👋`); sfx('good'); buzz(20);
+  } catch (err) { bad(err.message === 'NET' || /fetch/i.test(err.message) ? 'Ça n\'a pas marché. Vérifie ta connexion et réessaie.' : err.message); }
+  finally { busy(btn, false, AUTH[authMode].go); }
+});
+
+// ----- my playlists -----
+async function linkToAccount(url) {
+  const { playlist, tracks } = await readLink(url);
+  const l = await saveList({ ...playlist, url }, tracks);
+  toast(`${l.name} : ${tracks.length} sons 🎶`); sfx('good'); buzz(20);
+}
+const listErr = (e) => (e.message === 'MAX' ? `${MAX_LISTS} playlists maximum. Supprimes-en une avant.` : ERRS[e.message] || 'Ça n\'a pas marché. Réessaie.');
+$('aAdd').onclick = async () => {
+  const url = $('aUrl').value.trim(); if (!url) return setErr('aErr', 'Colle d\'abord le lien de ta playlist');
+  setErr('aErr'); const b = $('aAdd'); if (b.disabled) return; busy(b, true, '<span class="spinner"></span>');
+  try { await linkToAccount(url); $('aUrl').value = ''; } catch (e) { setErr('aErr', listErr(e)); } finally { busy(b, false, 'Ajouter'); }
+};
+$('aUrl').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('aAdd').click(); });
+const pickerFor = (l, tracks) => openPicker({ key: l?.id || 'new', name: l?.name || '', tracks, save: (name, t) => saveList({ name, cover: t[0].art || '', source: 'manual' }, t, l?.id) });
+$('aNew').onclick = () => pickerFor(null, []);
+function openList(id) {
+  const l = ACC.lists.find((x) => x.id === id); if (!l) return;
+  const on = activeList()?.id === id;
+  openSheet(`<div class="pl" style="animation:none">${coverHTML(l.cover)}<div><div class="t">${esc(l.name)}</div><div class="s">${l.count} sons · ${SOURCES[l.source] || ''}</div></div></div>${on ? '<p style="margin:4px 0">C\'est ta playlist de jeu : elle se met toute seule quand tu rejoins une partie.</p>' : '<button class="btn main" id="lsUse">Jouer avec celle-ci</button>'}${l.source === 'manual' ? '<button class="btn ghost" id="lsEdit">Modifier les sons</button>' : l.url ? '<button class="btn ghost" id="lsSync">Mettre à jour depuis le lien</button>' : ''}<button class="btn ghost" id="lsDel" style="color:var(--bad)">Supprimer</button>`, (box) => {
+    box.querySelector('[data-close]').textContent = 'Fermer';
+    const go = (sel, fn) => { const b = box.querySelector(sel); if (b) b.onclick = async () => { const h = b.innerHTML; busy(b, true, '<span class="spinner"></span>'); try { await fn(); } catch (e) { toast(listErr(e)); } finally { busy(b, false, h); } }; };
+    go('#lsUse', async () => { await setActive(id); closeSheet(); toast(`Tu joues avec ${l.name}`); });
+    go('#lsEdit', async () => { const t = await listTracks(id); pickerFor(l, t); });
+    go('#lsSync', async () => { await linkToAccount(l.url); closeSheet(); });
+    let sure = false; const d = box.querySelector('#lsDel');
+    d.onclick = async () => {
+      if (!sure) { sure = true; d.textContent = 'Toucher encore pour supprimer'; return; }
+      busy(d, true, '<span class="spinner"></span>');
+      const { error } = await au.from('playlists').delete().eq('id', id);
+      if (error) { busy(d, false, 'Supprimer'); sure = false; return toast('Pas supprimée, réessaie'); }
+      ACC.lists = ACC.lists.filter((x) => x.id !== id); if (ACC.profile?.active_playlist === id) ACC.profile.active_playlist = null; ACC.v++;
+      closeSheet(); drawAccount(); toast('Playlist supprimée');
+    };
+  });
+}
+$('aEdit').onclick = () => openSheet(`<h3>Ton pseudo</h3><input class="input" id="psIn" maxlength="16" value="${esc(ACC.profile?.pseudo || '')}" aria-label="Pseudo"><button class="btn main" id="psOk">Enregistrer</button>`, (box) => {
+  box.querySelector('#psOk').onclick = async (e) => {
+    const v = box.querySelector('#psIn').value.trim(); if (!v) return toast('Choisis un pseudo'); const b = e.currentTarget; busy(b, true, '<span class="spinner"></span>');
+    const { error } = await au.from('profiles').update({ pseudo: v }).eq('id', ACC.user.id);
+    if (error) { busy(b, false, 'Enregistrer'); return toast('Pas enregistré, réessaie'); }
+    ACC.profile.pseudo = v; store.set('name', v); $('cName').value = $('jName').value = v; closeSheet(); drawAccount();
+  };
+});
+function forgetMe() {
+  Object.assign(ACC, { user: null, profile: null, lists: [] }); ACC.v++; myAvatar = null; mySongs = [];
+  ['avatar', 'name', 'songs'].forEach((k) => store.set(k, null)); ACC_DRAFTS.clear(); $('cName').value = $('jName').value = $('auPseudo').value = $('auMail').value = ''; showPick(); drawAccount(); show('home');
+}
+$('aOut').onclick = async () => { await au.auth.signOut({ scope: 'local' }); forgetMe(); toast('Tu es déconnecté'); };
+$('aDel').onclick = () => openSheet('<h3>Supprimer ton compte ?</h3><p>Ton e-mail, ta photo et tes playlists sont effacés pour de bon. On ne peut pas revenir en arrière.</p><button class="btn danger" id="dlOk">Supprimer mon compte</button>', (box) => {
+  box.querySelector('#dlOk').onclick = async (e) => {
+    const b = e.currentTarget; busy(b, true, '<span class="spinner"></span>');
+    try { await callAccount({ action: 'delete' }); await au.auth.signOut({ scope: 'local' }); closeSheet(); forgetMe(); toast('Compte supprimé'); }
+    catch { busy(b, false, 'Supprimer mon compte'); toast('Pas supprimé, réessaie'); }
+  };
+});
 
 // ================= rendering =================
 function onRoom() {
@@ -748,20 +950,20 @@ function render() {
 function renderLobby() {
   const me = byId(pid);
   setHTML($('meCard'), `<button class="avpick" id="lPick" aria-label="Changer ma photo">${myAvatar ? `<img src="${myAvatar}" alt="">` : '<span>📷</span>'}</button><div><b>${esc(me?.name || '')}</b><small>${myAvatar ? 'Touche ta photo pour la changer' : 'Ajoute ta photo, elle s\'affiche sur le tel des autres'}</small></div>`);
-  const mk = me ? JSON.stringify(me.playlist ?? null) : null;
+  const mk = me ? JSON.stringify([me.playlist ?? null, ACC.v]) : null;
   if (mk !== null && mk !== S.mineKey) {
     S.mineKey = mk;
     const p = me?.playlist;
     $('mine').innerHTML = p
-      ? `<h3>Ta playlist</h3><div class="pl">${p.cover ? `<img src="${esc(p.cover)}" alt="">` : '<span class="ph"></span>'}<div><div class="t">${esc(p.name)}</div><div class="s">${p.count} sons · ${SOURCES[p.source] || 'Playlist'}</div></div><span class="plb">${p.source === 'manual' ? '<button id="plEdit">Modifier</button>' : ''}<button id="plChange">Changer</button></span></div>`
-      : `<h3>Colle le lien de ta playlist</h3>
+      ? `<h3>Ta playlist</h3><div class="pl">${p.cover ? `<img src="${esc(p.cover)}" alt="">` : '<span class="ph"></span>'}<div><div class="t">${esc(p.name)}</div><div class="s">${p.count} sons · ${SOURCES[p.source] || 'Playlist'}</div></div><span class="plb">${p.source === 'manual' && !p.lid ? '<button id="plEdit">Modifier</button>' : ''}<button id="plChange">Changer</button></span></div>`
+      : `${ACC.lists.length ? `<h3>Mes playlists</h3><div class="plmine">${ACC.lists.map((l) => listRow(l, false, using)).join('')}</div><div class="or"><span>ou une nouvelle</span></div>` : ''}<h3>Colle le lien de ta playlist</h3>
          <div class="row"><input class="input" id="plUrl" inputmode="url" autocomplete="off" placeholder="Lien de ta playlist"><button class="addbtn" id="plAdd">Ajouter</button></div>
          <div class="err" id="plErr"></div>
          <p class="how">Marche avec <b>Apple Music</b>, <b>Spotify</b>, <b>Deezer</b> et <b>YouTube Music</b> : ouvre une de tes playlists → <b>Partager</b> → <b>Copier le lien</b>, puis colle-le ici. Elle doit être publique. Les titres likés ne marchent pas directement : mets-les dans une playlist.</p>
          <div class="or"><span>pas de playlist ?</span></div>
          <button class="btn ghost" id="plPick">${mySongs.length ? `Reprendre ma liste (${mySongs.length} son${mySongs.length > 1 ? 's' : ''})` : 'Ajouter mes sons un par un'}</button>`;
-    if (p) { $('plChange').onclick = removePlaylist; if ($('plEdit')) $('plEdit').onclick = openPicker; }
-    else { $('plPick').onclick = openPicker; $('plAdd').onclick = addPlaylist; $('plUrl').addEventListener('keydown', (e) => { if (e.key === 'Enter') addPlaylist(); }); }
+    if (p) { $('plChange').onclick = removePlaylist; if ($('plEdit')) $('plEdit').onclick = () => openPicker(); }
+    else { $('plPick').onclick = () => openPicker(); $('mine').querySelectorAll('[data-list]').forEach((b) => { b.onclick = () => useList(b.dataset.list); }); $('plAdd').onclick = addPlaylist; $('plUrl').addEventListener('keydown', (e) => { if (e.key === 'Enter') addPlaylist(); }); }
   }
   if ($('lCode')._c !== S.code) { $('lCode')._c = S.code; $('lCode').innerHTML = [...S.code].map((c, i) => `<span style="--i:${i}">${c}</span>`).join(''); }
   const st = S.room.settings || {};
@@ -1614,10 +1816,14 @@ if (new URLSearchParams(location.search).has('debug')) {
 }
 
 // ================= boot =================
+const cleanUrl = () => history.replaceState(null, '', location.pathname + (SLOT !== 'or:' ? '?slot=' + SLOT.slice(2, -1) : ''));
 const qs = new URLSearchParams(location.search).get('code');
-if (qs) {
+resetToken = new URLSearchParams(location.search).get('reset');
+if (!resetToken) loadAccount();
+if (resetToken) { cleanUrl(); openAuth('reset'); guard(); }
+else if (qs) {
   $('jCode').value = qs.toUpperCase().replace(/[^A-Z]/g, '').slice(0, 4);
-  history.replaceState(null, '', location.pathname + (SLOT !== 'or:' ? '?slot=' + SLOT.slice(2, -1) : ''));
+  cleanUrl();
   show('join'); guard();
 } else {
   const saved = store.get('room');

@@ -102,8 +102,19 @@ button{cursor:pointer;border:0;background:none;touch-action:manipulation;user-se
 .big span{display:block;color:var(--acc)}
 .lede{font-size:17px;color:var(--soft);max-width:32ch;margin:0}
 .homebtns{display:grid;gap:10px}
+[hidden]{display:none!important}
+.acct{display:inline-flex;align-items:center;gap:9px;min-height:44px;padding:0 18px;border-radius:999px;background:var(--glass2);font-weight:700;font-size:15px;transition:transform .15s}
+.acct:active{transform:scale(.95)}.acct .av{width:30px;height:30px;font-size:13px;margin-left:-11px}
+.acct>span:last-child{max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.aform{display:flex;flex-direction:column;gap:16px}
+.passbox{position:relative}.passbox .input{padding-right:78px}.passbox button{position:absolute;right:4px;top:5px;min-height:44px;padding:0 14px;font-size:14px;font-weight:600;color:var(--soft)}
+.alinks{display:flex;flex-direction:column;align-items:center;gap:2px}.alinks button{min-height:44px;font-size:15px;color:var(--soft)}.alinks b{color:#fff;font-weight:700}
+.fine{font-size:12.5px;line-height:1.4;color:var(--soft);margin:0}
+.plrow.on .mkic{background:var(--acc);color:#000}.plmine{margin:0 -8px;max-height:260px;overflow-y:auto}
+.sec{display:flex;flex-direction:column;gap:12px}
 </style>
 <section class="screen on" id="s-home">
+  <div class="top" style="justify-content:flex-end"><button class="acct" id="goAcc">Se connecter</button></div>
   <div class="hero">
     <div class="stack" aria-hidden="true">
       <div class="tile t1"><b>👀</b>Qui écoute&nbsp;?</div>
@@ -120,6 +131,42 @@ button{cursor:pointer;border:0;background:none;touch-action:manipulation;user-se
     <button class="btn main" id="goCreate">Créer une partie</button>
     <button class="btn ghost" id="goJoin">Rejoindre avec un code</button>
   </div>
+</section>
+
+<!-- ACCOUNT -->
+<section class="screen" id="s-auth">
+  <div class="top"><button class="back" data-back aria-label="Retour">←</button><h2 style="font-size:19px" id="auTitle">Se connecter</h2><span style="width:40px"></span></div>
+  <p class="lede" id="auP" hidden></p>
+  <form class="aform" id="auForm" novalidate>
+    <div class="field" id="fPseudo"><label for="auPseudo">Pseudo</label><input class="input" id="auPseudo" maxlength="16" autocomplete="nickname" placeholder="Le nom que tes potes voient"></div>
+    <div class="field" id="fMail"><label for="auMail">E-mail</label><input class="input" id="auMail" type="email" inputmode="email" autocomplete="email" autocapitalize="none" spellcheck="false" placeholder="toi@exemple.fr"></div>
+    <div class="field" id="fPass"><label for="auPass">Mot de passe</label><div class="passbox"><input class="input" id="auPass" type="password" autocomplete="current-password" maxlength="72"><button type="button" id="auEye">Voir</button></div><p class="fine" id="auPassHelp">8 caractères minimum. Ton e-mail sert à te connecter et à retrouver ton mot de passe, rien d'autre.</p></div>
+    <div class="err" id="auErr"></div>
+    <button class="btn main" id="auGo" type="submit">Se connecter</button>
+    <div class="alinks" id="auLinks"></div>
+  </form>
+  <div class="aform" id="auSent" hidden>
+    <p class="lede">Si un compte existe avec <b style="color:#fff" id="auSentTo"></b>, le lien vient de partir. Regarde aussi dans les spams.</p>
+    <button class="btn ghost" id="auBackLogin">Retour à la connexion</button>
+  </div>
+</section>
+<section class="screen" id="s-account">
+  <div class="top"><button class="back" data-back aria-label="Retour">←</button><h2 style="font-size:19px">Mon compte</h2><span style="width:40px"></span></div>
+  <div class="card mecard"><button class="avpick" id="aPick" aria-label="Changer ma photo"></button><div><b id="aName"></b><small id="aMail"></small></div><button class="setbtn" id="aEdit">Modifier</button></div>
+  <div class="sec">
+    <h3 style="font-size:20px">Mes playlists</h3>
+    <div class="plmine" id="aLists" style="max-height:none"></div>
+    <p class="how" id="aHint">La playlist cochée se met toute seule quand tu rejoins une partie.</p>
+  </div>
+  <div class="card mine">
+    <h3>Ajouter une playlist</h3>
+    <button class="btn main" id="aNew">Choisir mes sons</button>
+    <div class="or"><span>ou colle un lien</span></div>
+    <div class="row"><input class="input" id="aUrl" inputmode="url" autocomplete="off" placeholder="Lien de ta playlist" aria-label="Lien de ta playlist"><button class="addbtn" id="aAdd">Ajouter</button></div>
+    <div class="err" id="aErr"></div>
+    <p class="how">Apple Music, Spotify, Deezer ou YouTube Music, en playlist publique.</p>
+  </div>
+  <div class="alinks" style="margin-top:auto"><button id="aOut">Se déconnecter</button><button id="aDel" style="color:var(--bad)">Supprimer mon compte</button></div>
 </section>
 
 <!-- CREATE -->
@@ -496,6 +543,6 @@ button.pcard{font:inherit;color:inherit;cursor:pointer}
 <div class="conf" id="conf"></div>
 
 <script src="supabase.js"></script>
-<script src="app.js?v=35"></script>
+<script src="app.js?v=36"></script>
 </body>
 </html>
