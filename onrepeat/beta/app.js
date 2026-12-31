@@ -805,7 +805,7 @@ function drawAccount() {
   $('aPick').innerHTML = myAvatar ? `<img src="${myAvatar}" alt="">` : '<span>📷</span>';
   $('aName').textContent = ACC.profile?.pseudo || ''; $('aMail').textContent = ACC.user.email || '';
   const act = activeList()?.id;
-  setHTML($('aLists'), ACC.lists.length ? ACC.lists.map((l) => listRow(l, l.id === act)).join('') : '<p class="how" style="padding:6px 0">Pas encore de playlist. Ajoute tes sons une fois, et tu les retrouves à chaque partie.</p>');
+  setHTML($('aLists'), ACC.lists.length ? ACC.lists.map((l) => listRow(l, l.id === act)).join('') : '<p class="how" style="padding:6px 8px">Pas encore de playlist. Ajoute tes sons une fois, et tu les retrouves à chaque partie.</p>');
   $('aHint').hidden = ACC.lists.length < 1;
 }
 function openAccount() { if (ACC.user) { show('account'); drawAccount(); if (!ACC.profile) loadAccount(); } else openAuth('login'); guard(); }
@@ -843,7 +843,7 @@ $('auForm').addEventListener('submit', async (e) => {
   if ((m === 'signup' || m === 'reset') && password.length < 8) return bad('WEAK');
   setErr('auErr'); const btn = $('auGo'); if (btn.disabled) return; busy(btn, true, '<span class="spinner"></span>');
   try {
-    if (m === 'forgot') { await callAccount({ action: 'forgot', email }); $('auForm').hidden = true; $('auSent').hidden = false; $('auSentTo').textContent = email; return; }
+    if (m === 'forgot') { await callAccount({ action: 'forgot', email }); $('auForm').hidden = $('auP').hidden = true; $('auSent').hidden = false; $('auSentTo').textContent = email; return; }
     if (m === 'reset') {
       if (!resetOk) { const { error } = await au.auth.verifyOtp({ type: 'recovery', token_hash: resetToken }); if (error) throw new Error('Ce lien a expiré ou a déjà servi. Demande un nouveau lien.'); resetOk = true; }
       const { error } = await au.auth.updateUser({ password });
