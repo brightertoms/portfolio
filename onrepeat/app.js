@@ -598,7 +598,7 @@ const SOURCES = { apple: 'Apple Music', spotify: 'Spotify', deezer: 'Deezer', yo
 const ERRS = {
   BAD_LINK: 'Ce lien ne marche pas. Colle un lien de playlist Apple Music, Spotify, Deezer ou YouTube Music.',
   NOT_PLAYLIST: 'Ce lien ne mène pas à une playlist. Ouvre une playlist → Partager → Copier le lien.',
-  AMAZON: 'Amazon Music ne laisse pas lire ses playlists. Convertis-la en playlist Spotify ou Deezer sur tunemymusic.com, puis colle le nouveau lien.',
+  AMAZON: 'Amazon Music ne laisse pas lire ses playlists. Convertis-la en playlist Spotify ou Deezer sur tunemymusic.com, ou ajoute tes sons un par un juste en dessous.',
   PRIVATE_YT: 'Les titres likés de YouTube Music sont privés. Mets-les dans une playlist publique ou non répertoriée.',
   PRIVATE: 'Ce lien est privé. Dans Apple Music, ouvre la playlist → Partager → Copier le lien.',
   NOT_FOUND: 'Playlist introuvable. Vérifie qu\'elle est bien publique.',
@@ -649,13 +649,14 @@ function openPicker() {
       ok.disabled = n < MIN_SONGS;
       ok.textContent = n < MIN_SONGS ? `Encore ${MIN_SONGS - n} son${MIN_SONGS - n > 1 ? 's' : ''} minimum` : `Valider mes ${n} sons`;
     };
+    const count = () => { const n = mySongs.length; lab.textContent = state === 'found' && n ? `${n} son${n > 1 ? 's' : ''} dans ta liste` : ''; foot(); };
     const draw = () => {
       const per = S.room?.settings?.per || 10; const n = mySongs.length;
       if (state === 'idle') {
         lab.textContent = n ? `Tes sons · ${n}${n < per ? ` (l'idéal : ${per})` : ''}` : '';
         list.innerHTML = n ? mySongs.map((t, i) => row(t, i, true, true)).join('') : `<p class="mkmsg">Cherche un titre ou un artiste, puis touche les sons que tu écoutes le plus. L'idéal pour cette partie : ${per} sons.</p>`;
       } else {
-        lab.textContent = state === 'found' && n ? `${n} son${n > 1 ? 's' : ''} dans ta liste` : '';
+        count();
         list.innerHTML = state === 'busy' ? '<p class="mkmsg"><span class="spinner"></span></p>'
           : state === 'error' ? '<p class="mkmsg">La recherche ne répond pas. Vérifie ta connexion et réessaie.</p>'
             : found.length ? found.map((t, i) => row(t, i, has(t), false)).join('') : '<p class="mkmsg">Aucun son trouvé. Essaie avec le nom de l\'artiste.</p>';
@@ -684,6 +685,9 @@ function openPicker() {
         if (has(t)) { const k = songKey(t); mySongs = mySongs.filter((x) => songKey(x) !== k); }
         else if (mySongs.length >= MAX_SONGS) return toast(`${MAX_SONGS} sons maximum`);
         else mySongs.push(t);
+        const on = has(t); // only this row changes, the list doesn't blink
+        b.classList.toggle('on', on); b.querySelector('.mkic').textContent = on ? '✓' : '+'; b.setAttribute('aria-label', `${on ? 'Retirer' : 'Ajouter'} ${t.title}`);
+        keep(); buzz(8); sfx('card'); count(); return;
       }
       keep(); buzz(8); sfx('card'); draw(); list.scrollTop = top;
     });
