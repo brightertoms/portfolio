@@ -735,6 +735,7 @@ const MAX_LISTS = 20;
 const AERR = {
   EMAIL_USED: 'Cet e-mail a déjà un compte. Connecte-toi, ou choisis « Mot de passe oublié ».', BAD_EMAIL: 'Cet e-mail n\'a pas l\'air valide.', NO_PSEUDO: 'Choisis un pseudo.',
   WEAK: 'Ton mot de passe doit faire au moins 8 caractères.', SLOW: 'Trop d\'essais d\'un coup. Attends un peu et réessaie.',
+  NO_ACCOUNT: 'Aucun compte avec cette adresse. Vérifie l\'e-mail, ou crée ton compte.',
   NO_MAIL: 'L\'envoi d\'e-mails n\'est pas encore activé. Demande à Tom de t\'aider.', MAIL_FAILED: 'L\'e-mail n\'est pas parti. Réessaie dans un moment.',
 };
 async function fnErr(error) { try { return (await error.context.json()).error || 'NET'; } catch { return 'NET'; } }
@@ -827,6 +828,7 @@ function openAuth(m) {
   [['mail', 'fMail'], ['pass', 'fPass'], ['pseudo', 'fPseudo']].forEach(([k, id]) => { $(id).hidden = !a.f.includes(k); });
   $('auPass').autocomplete = m === 'login' ? 'current-password' : 'new-password'; $('auPassHelp').hidden = m !== 'signup';
   $('auLinks').innerHTML = m === 'login' ? '<button type="button" data-auth="forgot">Mot de passe oublié ?</button><button type="button" data-auth="signup">Pas de compte ? <b>Créer mon compte</b></button>' : m === 'signup' ? '<button type="button" data-auth="login">Déjà un compte ? <b>Se connecter</b></button>' : '<button type="button" data-auth="login">Retour à la connexion</button>';
+  if (m !== 'signup' && !$('auMail').value) $('auMail').value = store.get('mail') || ''; // the address used last time on this phone
   if (m === 'signup' && !$('auPseudo').value) $('auPseudo').value = store.get('name') || '';
   show('auth');
 }
@@ -854,7 +856,7 @@ $('auForm').addEventListener('submit', async (e) => {
       const { error } = await au.auth.signInWithPassword({ email, password });
       if (error) throw new Error(error.code === 'invalid_credentials' ? 'E-mail ou mot de passe incorrect.' : error.status === 429 ? 'SLOW' : 'NET');
     }
-    $('auPass').value = ''; await loadAccount(); show('account'); drawAccount();
+    $('auPass').value = ''; if (email) store.set('mail', email); await loadAccount(); show('account'); drawAccount();
     toast(m === 'signup' ? `Bienvenue ${pseudo} 🎉` : m === 'reset' ? 'Mot de passe changé' : `Salut ${ACC.profile?.pseudo || ''} 👋`); sfx('good'); buzz(20);
   } catch (err) { bad(err.message === 'NET' || /fetch/i.test(err.message) ? 'Ça n\'a pas marché. Vérifie ta connexion et réessaie.' : err.message); }
   finally { busy(btn, false, AUTH[authMode].go); }
