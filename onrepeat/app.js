@@ -425,10 +425,11 @@ $('doJoin').onclick = async () => {
 function openSheet(html, bind) {
   $('shBody').innerHTML = `${html}<button class="btn ghost" data-close>${'Annuler'}</button>`;
   const sh = $('sheet'); sh.classList.add('on'); sh.setAttribute('aria-hidden', 'false');
+  S.picking = false;
   if (bind) bind($('shBody'));
   buzz(8);
 }
-function closeSheet() { const sh = $('sheet'); sh.classList.remove('on'); sh.setAttribute('aria-hidden', 'true'); }
+function closeSheet() { S.picking = false; if (document.activeElement?.id === 'mkQ') document.activeElement.blur(); const sh = $('sheet'); sh.classList.remove('on'); sh.setAttribute('aria-hidden', 'true'); }
 $('sheet').addEventListener('click', (e) => { if (e.target.closest('[data-close]')) closeSheet(); });
 addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
 
@@ -593,7 +594,7 @@ $('meCard').addEventListener('click', (e) => {
 showPick();
 
 // ================= playlist =================
-const SOURCES = { apple: 'Apple Music', spotify: 'Spotify', deezer: 'Deezer', youtube: 'YouTube Music' };
+const SOURCES = { apple: 'Apple Music', spotify: 'Spotify', deezer: 'Deezer', youtube: 'YouTube Music', manual: 'Ajoutés un par un' };
 const ERRS = {
   BAD_LINK: 'Ce lien ne marche pas. Colle un lien de playlist Apple Music, Spotify, Deezer ou YouTube Music.',
   NOT_PLAYLIST: 'Ce lien ne mène pas à une playlist. Ouvre une playlist → Partager → Copier le lien.',
@@ -627,6 +628,81 @@ async function addPlaylist() {
     setErr('plErr', ERRS[e.message] || 'Ça n\'a pas marché. Vérifie le lien et réessaie.');
   } finally { if ($('plAdd')) busy($('plAdd'), false, 'Ajouter'); }
 }
+// ================= songs added one by one (no playlist needed) =================
+const MIN_SONGS = 3, MAX_SONGS = 100;
+let mySongs = [];
+try { const v = JSON.parse(store.get('songs') || '[]'); if (Array.isArray(v)) mySongs = v.filter((t) => t?.id && t.title && t.artist); } catch { }
+function openPicker() {
+  const me = byId(pid);
+  if (S.room?.status !== 'lobby' || !me) return;
+  let found = [], state = 'idle', seq = 0, timer = null, sending = false;
+  openSheet(`<h3>Choisis tes sons</h3><input class="input" id="mkQ" type="search" enterkeyhint="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Titre ou artiste" aria-label="Chercher un son"><div class="mklab" id="mkLab"></div><div class="mk" id="mkList"></div><button class="btn main" id="mkOk"></button>`, (box) => {
+    S.picking = true;
+    box.querySelector('[data-close]').textContent = 'Fermer';
+    const q = box.querySelector('#mkQ'), list = box.querySelector('#mkList'), lab = box.querySelector('#mkLab'), ok = box.querySelector('#mkOk');
+    const keep = () => store.set('songs', JSON.stringify(mySongs));
+    const has = (t) => { const k = songKey(t); return mySongs.some((x) => songKey(x) === k); };
+    const row = (t, i, on, mine) => `<button class="mkrow${on ? ' on' : ''}" data-${mine ? 'del' : 'add'}="${i}" aria-label="${on ? 'Retirer' : 'Ajouter'} ${esc(t.title)}">${t.art ? `<img src="${esc(t.art)}" alt="" loading="lazy">` : '<span class="ph"></span>'}<span class="tx"><b>${esc(t.title)}</b><small>${esc(t.artist)}</small></span><span class="mkic">${mine ? '✕' : on ? '✓' : '+'}</span></button>`;
+    const foot = () => {
+      const n = mySongs.length;
+      if (sending) return;
+      ok.disabled = n < MIN_SONGS;
+      ok.textContent = n < MIN_SONGS ? `Encore ${MIN_SONGS - n} son${MIN_SONGS - n > 1 ? 's' : ''} minimum` : `Valider mes ${n} sons`;
+    };
+    const draw = () => {
+      const per = S.room?.settings?.per || 10; const n = mySongs.length;
+      if (state === 'idle') {
+        lab.textContent = n ? `Tes sons · ${n}${n < per ? ` (l'idéal : ${per})` : ''}` : '';
+        list.innerHTML = n ? mySongs.map((t, i) => row(t, i, true, true)).join('') : `<p class="mkmsg">Cherche un titre ou un artiste, puis touche les sons que tu écoutes le plus. L'idéal pour cette partie : ${per} sons.</p>`;
+      } else {
+        lab.textContent = state === 'found' && n ? `${n} son${n > 1 ? 's' : ''} dans ta liste` : '';
+        list.innerHTML = state === 'busy' ? '<p class="mkmsg"><span class="spinner"></span></p>'
+          : state === 'error' ? '<p class="mkmsg">La recherche ne répond pas. Vérifie ta connexion et réessaie.</p>'
+            : found.length ? found.map((t, i) => row(t, i, has(t), false)).join('') : '<p class="mkmsg">Aucun son trouvé. Essaie avec le nom de l\'artiste.</p>';
+      }
+      foot();
+    };
+    const search = async () => {
+      const text = q.value.trim(); const my = ++seq;
+      if (text.length < 2) { state = 'idle'; found = []; draw(); return; }
+      if (state !== 'found') { state = 'busy'; draw(); }
+      const { data, error } = await sb.functions.invoke('songs', { body: { q: text } });
+      if (my !== seq) return; // the text changed while we were waiting
+      if (error || !data?.tracks) { state = 'error'; draw(); return; }
+      const seen = new Set();
+      found = data.tracks.filter((t) => { const k = songKey(t); if (seen.has(k)) return false; seen.add(k); return true; });
+      state = 'found'; draw(); list.scrollTop = 0;
+    };
+    q.addEventListener('input', () => { clearTimeout(timer); if (q.value.trim().length < 2) search(); else timer = setTimeout(search, 320); });
+    q.addEventListener('keydown', (e) => { if (e.key === 'Enter') { clearTimeout(timer); search(); q.blur(); } });
+    list.addEventListener('click', (e) => {
+      const b = e.target.closest('.mkrow'); if (!b || sending) return;
+      const top = list.scrollTop;
+      if (b.dataset.del != null) mySongs.splice(+b.dataset.del, 1);
+      else {
+        const t = found[+b.dataset.add]; if (!t) return;
+        if (has(t)) { const k = songKey(t); mySongs = mySongs.filter((x) => songKey(x) !== k); }
+        else if (mySongs.length >= MAX_SONGS) return toast(`${MAX_SONGS} sons maximum`);
+        else mySongs.push(t);
+      }
+      keep(); buzz(8); sfx('card'); draw(); list.scrollTop = top;
+    });
+    ok.onclick = async () => {
+      if (sending || mySongs.length < MIN_SONGS) return;
+      sending = true; busy(ok, true, '<span class="spinner"></span>');
+      const n = mySongs.length;
+      const playlist = { name: 'Mes sons', cover: mySongs[0].art || '', source: 'manual', count: n };
+      const { error } = await sb.from('players').update({ playlist, tracks: mySongs }).eq('id', pid);
+      sending = false;
+      if (error) { foot(); return toast('Pas enregistré, réessaie'); }
+      if (S.picking) closeSheet();
+      toast(`${n} sons ajoutés 🎶`); sfx('good'); buzz(20);
+      S.mineKey = null; refreshPlayers();
+    };
+    draw();
+    setTimeout(() => { if (S.picking && !mySongs.length) q.focus(); }, 380);
+  });
+}
 async function removePlaylist() {
   await sb.from('players').update({ playlist: null, tracks: null }).eq('id', pid);
   await refreshPlayers();
@@ -647,6 +723,7 @@ function onRoom() {
 function render() {
   const r = S.room; if (!r || !S.code) return;
   if (r.status === 'lobby') { stopAudio(); if (S.screen !== 'lobby') $('conf').innerHTML = ''; setMode(r.settings?.mode || 'home'); ambient(null); Object.assign(S, { lastKey: '', myVotes: {}, endKey: '', final: null, revealDrawn: null, revealingFor: null, advancingFor: null }); renderLobby(); show('lobby'); return; }
+  if (S.picking) { closeSheet(); toast('La partie démarre, ta liste est gardée'); }
   if (r.status === 'preparing') { setMode('home'); renderLoad(); show('load'); return; }
   keepAwake(true);
   if (r.status === 'ended') { setMode('home'); ambient(null); renderEnd(); return; }
@@ -670,13 +747,15 @@ function renderLobby() {
     S.mineKey = mk;
     const p = me?.playlist;
     $('mine').innerHTML = p
-      ? `<h3>Ta playlist</h3><div class="pl">${p.cover ? `<img src="${esc(p.cover)}" alt="">` : '<span class="ph"></span>'}<div><div class="t">${esc(p.name)}</div><div class="s">${p.count} sons · ${SOURCES[p.source] || 'Playlist'}</div></div><button id="plChange">Changer</button></div>`
+      ? `<h3>Ta playlist</h3><div class="pl">${p.cover ? `<img src="${esc(p.cover)}" alt="">` : '<span class="ph"></span>'}<div><div class="t">${esc(p.name)}</div><div class="s">${p.count} sons · ${SOURCES[p.source] || 'Playlist'}</div></div><span class="plb">${p.source === 'manual' ? '<button id="plEdit">Modifier</button>' : ''}<button id="plChange">Changer</button></span></div>`
       : `<h3>Colle le lien de ta playlist</h3>
          <div class="row"><input class="input" id="plUrl" inputmode="url" autocomplete="off" placeholder="Lien de ta playlist"><button class="addbtn" id="plAdd">Ajouter</button></div>
          <div class="err" id="plErr"></div>
-         <p class="how">Marche avec <b>Apple Music</b>, <b>Spotify</b>, <b>Deezer</b> et <b>YouTube Music</b> : ouvre une de tes playlists → <b>Partager</b> → <b>Copier le lien</b>, puis colle-le ici. Elle doit être publique. Les titres likés ne marchent pas directement : mets-les dans une playlist.</p>`;
-    if (p) $('plChange').onclick = removePlaylist;
-    else { $('plAdd').onclick = addPlaylist; $('plUrl').addEventListener('keydown', (e) => { if (e.key === 'Enter') addPlaylist(); }); }
+         <p class="how">Marche avec <b>Apple Music</b>, <b>Spotify</b>, <b>Deezer</b> et <b>YouTube Music</b> : ouvre une de tes playlists → <b>Partager</b> → <b>Copier le lien</b>, puis colle-le ici. Elle doit être publique. Les titres likés ne marchent pas directement : mets-les dans une playlist.</p>
+         <div class="or"><span>pas de playlist ?</span></div>
+         <button class="btn ghost" id="plPick">${mySongs.length ? `Reprendre ma liste (${mySongs.length} son${mySongs.length > 1 ? 's' : ''})` : 'Ajouter mes sons un par un'}</button>`;
+    if (p) { $('plChange').onclick = removePlaylist; if ($('plEdit')) $('plEdit').onclick = openPicker; }
+    else { $('plPick').onclick = openPicker; $('plAdd').onclick = addPlaylist; $('plUrl').addEventListener('keydown', (e) => { if (e.key === 'Enter') addPlaylist(); }); }
   }
   if ($('lCode')._c !== S.code) { $('lCode')._c = S.code; $('lCode').innerHTML = [...S.code].map((c, i) => `<span style="--i:${i}">${c}</span>`).join(''); }
   const st = S.room.settings || {};

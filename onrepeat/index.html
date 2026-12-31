@@ -113,7 +113,7 @@ button{cursor:pointer;border:0;background:none;touch-action:manipulation;user-se
     <div>
       <div class="brand"><span class="logo">↻</span>On Repeat</div>
       <h1 class="big" style="margin-top:14px">Vos playlists.<span>Un seul gagnant.</span></h1>
-      <p class="lede" style="margin-top:14px">Chacun colle sa playlist Apple Music, Spotify, Deezer ou YouTube Music, un son joue sur tous les téléphones, et vous devinez.</p>
+      <p class="lede" style="margin-top:14px">Chacun colle sa playlist ou choisit ses sons, un son joue sur tous les téléphones, et vous devinez.</p>
     </div>
   </div>
   <div class="homebtns">
@@ -213,6 +213,17 @@ button{cursor:pointer;border:0;background:none;touch-action:manipulation;user-se
 .pl .t{font-weight:700;line-height:1.2}
 .pl .s{font-size:13px;color:var(--soft)}
 .pl button{margin-left:auto;font-size:14px;font-weight:600;color:var(--acc);min-height:44px;padding:0 6px}
+.plb{margin-left:auto;display:flex;gap:4px;flex:none}
+.or{display:flex;align-items:center;gap:12px;font-size:13px;color:var(--soft)}.or:before,.or:after{content:"";flex:1;height:1px;background:var(--line)}
+.mklab{min-height:18px;font-size:13px;font-weight:600;color:var(--soft)}
+.mk{height:min(50dvh,460px);overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;margin:0 -8px}
+.mkrow{display:flex;align-items:center;gap:12px;width:100%;min-height:60px;padding:6px 8px;border-radius:14px;text-align:left;transition:background .15s,transform .15s}
+.mkrow:active{transform:scale(.98);background:var(--glass)}
+.mkrow img,.mkrow .ph{width:48px;height:48px;border-radius:10px;object-fit:cover;background:var(--glass2);flex:none}
+.mkrow .tx{flex:1;min-width:0}.mkrow b,.mkrow small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.mkrow b{font-weight:600;font-size:16px}.mkrow small{font-size:13px;color:var(--soft)}
+.mkic{width:32px;height:32px;border-radius:50%;background:var(--glass2);display:grid;place-items:center;font-weight:700;flex:none}
+.mkrow[data-add].on .mkic{background:var(--acc);color:#000}
+.sheet .mkmsg{padding:36px 16px;margin:0}
 .how{font-size:13px;color:var(--soft);margin:0}
 .how b{color:#fff;font-weight:600}
 .plist{display:flex;flex-direction:column}
@@ -484,6 +495,6 @@ button.pcard{font:inherit;color:inherit;cursor:pointer}
 <div class="conf" id="conf"></div>
 
 <script src="supabase.js"></script>
-<script src="app.js?v=30"></script>
+<script src="app.js?v=31"></script>
 </body>
 </html>
