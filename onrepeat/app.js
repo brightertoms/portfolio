@@ -47,10 +47,10 @@ const names = (ids) => ids.map(nameOf).filter(Boolean).map(esc).join(', ');
 const cleanTitle = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
   .replace(/\s*[\(\[][^\)\]]*[\)\]]/g, ' ')
   .replace(/\s[-–—]\s.*$/, '')
-  .replace(/\s(feat\.?|ft\.?|featuring|with)\s.*$/, '')
-  .replace(/&/g, 'and').replace(/[^a-z0-9]+/g, '');
+  .replace(/\s(feat\.?|ft\.?|featuring)\s.*$/, '')
+  .replace(/&/g, 'and').replace(/[^\p{L}\p{N}]+/gu, '') || String(s || '').toLowerCase().trim(); // every alphabet counts, not just a-z
 const mainArtist = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-  .split(/,|&|\s(?:feat\.?|ft\.?|featuring|x|×|and|et|with)\s/)[0].replace(/[^a-z0-9]+/g, '');
+  .split(/,|&|\s(?:feat\.?|ft\.?|featuring|x|×|and|et|with)\s/)[0].replace(/[^\p{L}\p{N}]+/gu, '');
 const songKey = (t) => cleanTitle(t.title) + '|' + mainArtist(t.artist);
 const shortTitle = (s) => String(s || '').replace(/\s*[\(\[](feat|ft|with|from)[^\)\]]*[\)\]]/gi, '').trim();
 
@@ -134,7 +134,36 @@ function unlock() {
 }
 ['pointerdown', 'touchend', 'click'].forEach((e) => document.addEventListener(e, unlock, { capture: true, passive: true }));
 const wantsAudio = () => (S.room?.settings?.audio !== 'host') || S.isHost;
-function setSrc(a, src) { if (a.dataset.src !== src) { a.dataset.src = src; a.dataset.retry = '0'; a.src = src; a.load(); } }
+// Deezer previews are kept as "dz:<id>": their real address only lives 15 minutes, so it is asked just before playing
+const dzUrls = new Map(); // id -> { url, at } or { job }
+function dzGet(ids) {
+  const need = [...new Set(ids)].filter((id) => { const c = dzUrls.get(id); return !c || (!c.job && Date.now() - c.at > 8 * 60e3); });
+  for (let i = 0; i < need.length; i += 10) {
+    const part = need.slice(i, i + 10);
+    const job = sb.functions.invoke('playlist', { body: { fresh: part } })
+      .then(({ data }) => data?.urls || {}, () => ({}))
+      .then((urls) => { part.forEach((id) => { if (urls[id]) dzUrls.set(id, { url: urls[id], at: Date.now() }); else dzUrls.delete(id); }); });
+    part.forEach((id) => dzUrls.set(id, { job }));
+  }
+}
+const dzId = (src) => (String(src || '').startsWith('dz:') ? src.slice(3) : null);
+async function dzUrl(id) { dzGet([id]); const c = dzUrls.get(id); if (c?.job) await c.job; return dzUrls.get(id)?.url || null; }
+const warm = (list) => { const ids = (list || []).map(dzId).filter(Boolean); if (ids.length && wantsAudio()) dzGet(ids); };
+// a deck whose address is still on its way remembers what to do once it is there
+const whenReady = (a, job) => { if (!a.dataset.wait) return true; a.todo = job; return false; };
+function setSrc(a, src) { if (a.dataset.src !== src) { a.dataset.src = src; a.dataset.retry = '0'; a.todo = null; openSrc(a); } }
+function openSrc(a) {
+  const src = a.dataset.src; const id = dzId(src);
+  if (!id) { delete a.dataset.wait; a.src = src; a.load(); return; }
+  a.dataset.wait = '1'; a.pause();
+  dzUrl(id).then((url) => {
+    if (a.dataset.src !== src) return; // another song took this deck in the meantime
+    if (!url) { onAudioError(a); return; } // still waiting: the next try keeps the same job
+    delete a.dataset.wait;
+    const todo = a.todo; a.todo = null;
+    a.src = url; a.load(); if (todo) todo();
+  });
+}
 function preload(src) {
   if (!src || !wantsAudio()) return;
   if (decks.some((a) => a.dataset.src === src)) return;
@@ -151,11 +180,13 @@ function loadTrack(r) {
   decks[1 - idx].pause();
   cur = idx;
   playTimer = setTimeout(() => startAt(r), Math.max(0, audioT0(r) - now()));
+  if (r.cards) warm(r.cards.map((c) => c.preview));
   getQueue().then((q) => { const nxt = q?.[r.i + 1]; if (nxt) setTimeout(() => preload(nxt.preview), 1500); });
 }
 function startAt(r) {
   if (!wantsAudio() || S.room?.round?.i !== r.i) return;
   const a = decks[cur];
+  if (!whenReady(a, () => { if (a === decks[cur] && S.room?.round?.phase === 'play') startAt(r); })) return;
   const el = (now() - audioT0(r)) / 1000;
   if (!S.clip) { try { a.currentTime = el > 0.25 ? Math.min(el, 28) : 0; } catch { } } // a card's clip keeps its own position
   const p = a.play();
@@ -172,16 +203,23 @@ function onAudioError(a) {
   const r = S.room?.round;
   if (+a.dataset.retry < 2) {
     a.dataset.retry = +a.dataset.retry + 1;
-    setTimeout(() => { a.load(); if (r && a === decks[cur] && r.phase === 'play') startAt(r); }, 400);
+    const src = a.dataset.src; const todo = a.todo;
+    setTimeout(() => {
+      if (a.dataset.src !== src) return;
+      if (dzId(src)) dzUrls.delete(dzId(src)); // the address may be too old: ask for a new one
+      openSrc(a); a.todo = todo;
+      if (r && a === decks[cur] && r.phase === 'play' && !S.clip && now() >= audioT0(r)) startAt(r);
+    }, 400);
   } else if (a === decks[cur]) toast('Cet extrait ne veut pas charger 😕');
 }
-function stopAudio() { clearTimeout(playTimer); decks.forEach((a) => a.pause()); }
+function stopAudio() { clearTimeout(playTimer); decks.forEach((a) => { a.todo = null; a.pause(); }); }
 function playClip(src) {
   if (!wantsAudio() || !src) return;
   let idx = decks.findIndex((a) => a.dataset.src === src);
   if (idx < 0) { idx = 1 - cur; setSrc(decks[idx], src); }
   if (idx !== cur) { decks[cur].pause(); cur = idx; }
   const a = decks[cur];
+  if (!whenReady(a, () => { if (a === decks[cur]) playClip(src); })) return;
   try { a.currentTime = 6; } catch { }
   const p = a.play(); if (p) p.catch(() => { });
 }
@@ -555,8 +593,12 @@ $('meCard').addEventListener('click', (e) => {
 showPick();
 
 // ================= playlist =================
+const SOURCES = { apple: 'Apple Music', spotify: 'Spotify', deezer: 'Deezer', youtube: 'YouTube Music' };
 const ERRS = {
-  BAD_LINK: 'Ce lien n\'est pas un lien de playlist Apple Music ou Spotify.',
+  BAD_LINK: 'Ce lien ne marche pas. Colle un lien de playlist Apple Music, Spotify, Deezer ou YouTube Music.',
+  NOT_PLAYLIST: 'Ce lien ne mène pas à une playlist. Ouvre une playlist → Partager → Copier le lien.',
+  AMAZON: 'Amazon Music ne laisse pas lire ses playlists. Convertis-la en playlist Spotify ou Deezer sur tunemymusic.com, puis colle le nouveau lien.',
+  PRIVATE_YT: 'Les titres likés de YouTube Music sont privés. Mets-les dans une playlist publique ou non répertoriée.',
   PRIVATE: 'Ce lien est privé. Dans Apple Music, ouvre la playlist → Partager → Copier le lien.',
   NOT_FOUND: 'Playlist introuvable. Vérifie qu\'elle est bien publique.',
   EMPTY: 'Cette playlist est vide.',
@@ -628,11 +670,11 @@ function renderLobby() {
     S.mineKey = mk;
     const p = me?.playlist;
     $('mine').innerHTML = p
-      ? `<h3>Ta playlist</h3><div class="pl">${p.cover ? `<img src="${esc(p.cover)}" alt="">` : '<span class="ph"></span>'}<div><div class="t">${esc(p.name)}</div><div class="s">${p.count} sons · ${p.source === 'apple' ? 'Apple Music' : 'Spotify'}</div></div><button id="plChange">Changer</button></div>`
+      ? `<h3>Ta playlist</h3><div class="pl">${p.cover ? `<img src="${esc(p.cover)}" alt="">` : '<span class="ph"></span>'}<div><div class="t">${esc(p.name)}</div><div class="s">${p.count} sons · ${SOURCES[p.source] || 'Playlist'}</div></div><button id="plChange">Changer</button></div>`
       : `<h3>Colle le lien de ta playlist</h3>
-         <div class="row"><input class="input" id="plUrl" inputmode="url" autocomplete="off" placeholder="music.apple.com/… ou open.spotify.com/…"><button class="addbtn" id="plAdd">Ajouter</button></div>
+         <div class="row"><input class="input" id="plUrl" inputmode="url" autocomplete="off" placeholder="Lien de ta playlist"><button class="addbtn" id="plAdd">Ajouter</button></div>
          <div class="err" id="plErr"></div>
-         <p class="how">Dans <b>Apple Music</b> ou <b>Spotify</b> : ouvre une de tes playlists → <b>Partager</b> → <b>Copier le lien</b>, puis colle-le ici. Les titres likés ne marchent pas directement : mets-les dans une playlist.</p>`;
+         <p class="how">Marche avec <b>Apple Music</b>, <b>Spotify</b>, <b>Deezer</b> et <b>YouTube Music</b> : ouvre une de tes playlists → <b>Partager</b> → <b>Copier le lien</b>, puis colle-le ici. Elle doit être publique. Les titres likés ne marchent pas directement : mets-les dans une playlist.</p>`;
     if (p) $('plChange').onclick = removePlaylist;
     else { $('plAdd').onclick = addPlaylist; $('plUrl').addEventListener('keydown', (e) => { if (e.key === 'Enter') addPlaylist(); }); }
   }
@@ -869,7 +911,7 @@ function renderReveal() {
     if (good) mb.classList.add('good');
     void mb.offsetWidth; mb.classList.add('go');
     if (!rd.void) setTimeout(() => { if (good) { sfx('good'); buzz([20, 40, 30]); if (myRes.ok || myRes.role === 'owner') confetti(34); } else if (myRes && myRes.role !== 'bet') sfx('bad'); }, 550);
-    const rows = res.map((x) => ({ ...x, p: byId(x.id), before: (x.total ?? 0) - x.gain })).filter((x) => x.p);
+    const rows = res.map((x) => ({ ...x, p: byId(x.id), before: x.before ?? Math.max(0, (x.total ?? 0) - x.gain) })).filter((x) => x.p);
     const before = rows.slice().sort((a, b) => b.before - a.before);
     const box = $('rRes');
     box.innerHTML = before.map((x, i) => `<div class="ritem ${x.id === pid ? 'me' : ''}" data-id="${x.id}"><span class="rk">${i + 1}</span>${av(x.p)}<div><div class="nm">${esc(x.p.name)}${(x.streak || 0) >= 2 ? `<span class="fire">🔥${x.streak}</span>` : ''}</div><div class="g">${guessText(rd, x)}</div></div><span class="gain ${x.gain > 0 ? 'good' : x.gain < 0 ? 'bad' : 'zero'}" style="--i:${i}">${x.gain > 0 ? '+' + x.gain : x.gain < 0 ? x.gain : '0'}</span><span class="tot">${x.before}</span></div>`).join('');
@@ -1335,7 +1377,7 @@ async function reveal(i) {
       if (answering && g.length) st.ans += 1;
       if (answering && ok) { st.ok += 1; st.ms += Math.max(0, Date.parse(v.voted_at) - rd.t0); }
       st.fooled += fooled + bluffed; st.best = Math.max(st.best, streak); if (joker === 'win') st.jok += 1;
-      return { id: p.id, guesses: g, gain, total: Math.max(0, p.score + gain), role, ok: !!ok, streak, jokers, joker, bluffed, stats: st };
+      return { id: p.id, guesses: g, gain, before: p.score, total: Math.max(0, p.score + gain), role, ok: !!ok, streak, jokers, joker, bluffed, stats: st };
     });
     const track = { preview: item.preview, title: item.title, artist: item.artist, art: item.art, year: item.year || null };
     const nr = { ...rd, phase: 'reveal', target: item.target, odd: item.odd, answer: item.answer, winner, track, results: results.map(({ stats, ...x }) => x), shown: Math.round(now()), next: Math.round(now() + (isVoid ? 5000 : REVEAL_MS)) };
