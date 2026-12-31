@@ -1572,7 +1572,7 @@ if (new URLSearchParams(location.search).has('debug')) {
   document.body.appendChild(d);
   setInterval(() => {
     const r = S.room || {}; const rd = r.round || {};
-    d.textContent = JSON.stringify({ code: S.code, status: r.status, host: (r.host_id === pid ? 'me' : nameOf(r.host_id)), players: S.players.map((p) => p.name), online: S.online ? [...S.online].map(nameOf) : null, round: rd.i, phase: rd.phase, type: rd.type, left: rd.t0 ? Math.round(((rd.phase === 'play' ? rd.t0 + rd.dur : rd.next) - now()) / 1000) : null, qv: r.qv, myQv: S.qv, queue: S.queue?.length, revealingFor: S.revealingFor, advancingFor: S.advancingFor, votes: S.votes.length, chan: S.channel?.state }, null, 1);
+    d.textContent = JSON.stringify({ code: S.code, status: r.status, host: (r.host_id === pid ? 'me' : nameOf(r.host_id)), players: S.players.map((p) => p.name), online: S.online ? [...S.online].map(nameOf) : null, round: rd.i, phase: rd.phase, type: rd.type, left: rd.t0 ? Math.round(((rd.phase === 'play' ? rd.t0 + rd.dur : rd.next) - now()) / 1000) : null, qv: r.qv, myQv: S.qv, queue: S.queue?.length, revealingFor: S.revealingFor, advancingFor: S.advancingFor, votes: S.votes.length, chan: S.channel?.state, snd: decks.map((x, i) => `${i === cur ? '>' : ' '}${(x.dataset.src || '').slice(0, 14)} ${x.dataset.wait ? 'wait' : x.error ? 'ERR' : x.paused ? 'pause' : 'play'} ${x.currentTime.toFixed(1)}/${(x.duration || 0).toFixed(0)}`) }, null, 1);
   }, 1000);
 }
 
