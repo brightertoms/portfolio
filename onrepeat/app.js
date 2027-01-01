@@ -20,7 +20,7 @@ const HALVES = 2; // 50/50 per game
 const MAX_PLAYERS = 20;
 const MAX_ROUNDS = 120;
 const REVEAL_MS = 7000;
-const VER = 42; // same number as version.json
+const VER = 43; // same number as version.json
 const LEAD_MS = 5200;
 const FIRST_MS = 11200; // the first time a mode shows up: 8 s to read the rule, nobody has to confirm anything
 const COVER_SOUND = 0.3; // Pochette floutée: the music comes in after 30% of the time
@@ -214,17 +214,20 @@ function startAt(r) {
 }
 function onPlaying(a) { if (a === decks[cur]) keepSync(); }
 // S.sync = { at, pos }: at the time "at" of the game, the song must be at "pos" seconds
+// The speed never changes and the song is left alone once it is right: on a real phone every correction can be heard.
+// At most 2 small jumps, in the first seconds of the song; after that, only if the phone really got stuck.
 function keepSync() {
   const y = S.sync; const a = decks[cur];
   if (!y || !S.synced || a.paused || a.seeking || a.readyState < 3 || a.dataset.src === SILENT) return;
   const exp = y.pos + (now() - y.at) / 1000;
-  if (exp < 0.05 || exp > (a.duration || 30) - 0.4) { if (a.playbackRate !== 1) a.playbackRate = 1; return; }
-  const d = exp - a.currentTime; S.drift = d; const ms = Date.now();
-  try {
-    if (Math.abs(d) > 0.25 && ms - (y.seek || 0) > 1200) { a.playbackRate = 1; a.currentTime = exp + (y.lag || 0); y.seek = ms; y.look = true; return; }
-    if (y.look && ms - y.seek > 400) { y.look = false; if (Math.abs(d) < 1.5) y.lag = Math.max(0, Math.min(0.8, (y.lag || 0) + d)); } // how late this phone is after a jump
-    a.playbackRate = Math.abs(d) < 0.025 ? 1 : 1 + Math.max(-0.06, Math.min(0.06, d * 0.5)); // tiny speed change, the ear doesn't notice
-  } catch { }
+  if (exp < 0.05 || exp > (a.duration || 30) - 0.6) return;
+  y.d = y.d || []; y.d.push(exp - a.currentTime); if (y.d.length < 4) return;
+  const d = y.d.sort((m, n) => m - n)[1]; y.d = []; S.drift = d; // the middle of several measures, one alone is not precise
+  const n = y.n || 0;
+  if (n && !y.look) { y.look = true; if (Math.abs(d) < 1) y.lag = Math.max(0, Math.min(0.6, d)); } // how late this phone is after a jump
+  if (Math.abs(d) < (n < 2 && !y.ok ? 0.12 : 1.5)) { y.ok = true; return; }
+  y.n = n + 1; y.look = n > 0; y.ok = false;
+  try { a.currentTime = exp + (y.lag || 0); } catch { }
 }
 setInterval(keepSync, 200);
 function onAudioError(a) {
@@ -250,7 +253,7 @@ function playClip(src, at) { // at = when this clip starts on the clock of the g
   if (idx !== cur) { decks[cur].pause(); cur = idx; }
   const a = decks[cur];
   if (!whenReady(a, () => { if (a === decks[cur]) playClip(src, at); })) return;
-  try { a.playbackRate = 1; a.currentTime = at ? Math.max(6, Math.min(27, 6 + (now() - at) / 1000)) : 6; } catch { }
+  try { a.currentTime = at ? Math.max(6, Math.min(27, 6 + (now() - at) / 1000)) : 6; } catch { }
   const p = a.play(); if (p) p.catch(() => { });
 }
 function ambient(url) {
