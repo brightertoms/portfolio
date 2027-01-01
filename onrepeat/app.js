@@ -20,7 +20,7 @@ const HALVES = 2; // 50/50 per game
 const MAX_PLAYERS = 20;
 const MAX_ROUNDS = 120;
 const REVEAL_MS = 7000;
-const VER = 40; // same number as version.json
+const VER = 41; // same number as version.json
 const LEAD_MS = 5200;
 const FIRST_MS = 11200; // the first time a mode shows up: 8 s to read the rule, nobody has to confirm anything
 const COVER_SOUND = 0.3; // Pochette floutée: the music comes in after 30% of the time
@@ -97,7 +97,7 @@ const buzz = (ms) => { try { navigator.vibrate && navigator.vibrate(ms); } catch
 // ================= clock =================
 async function syncClock() {
   let best = null;
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 7; i++) {
     const a = Date.now();
     const { data, error } = await sb.rpc('server_now');
     const b = Date.now();
@@ -187,7 +187,7 @@ function loadTrack(r) {
   const src = r.track.preview;
   let idx = decks.findIndex((a) => a.dataset.src === src);
   if (idx < 0) { idx = 1 - cur; setSrc(decks[idx], src); }
-  decks[1 - idx].pause();
+  decks[1 - idx].pause(); S.sync = null;
   cur = idx;
   playTimer = setTimeout(() => startAt(r), Math.max(0, audioT0(r) - now()));
   if (r.cards) warm(r.cards.map((c) => c.preview));
@@ -197,17 +197,26 @@ function startAt(r) {
   if (!wantsAudio() || S.room?.round?.i !== r.i) return;
   const a = decks[cur];
   if (!whenReady(a, () => { if (a === decks[cur] && S.room?.round?.phase === 'play') startAt(r); })) return;
-  const el = (now() - audioT0(r)) / 1000;
+  const el = (now() - audioT0(r)) / 1000; if (!S.clip) S.sync = { at: audioT0(r), pos: 0 };
   if (!S.clip) { try { a.currentTime = el > 0.25 ? Math.min(el, 28) : 0; } catch { } } // a card's clip keeps its own position
   const p = a.play();
   if (p) p.then(() => $('unlock').classList.remove('on')).catch((e) => { if (e?.name === 'NotAllowedError') $('unlock').classList.add('on'); });
 }
-function onPlaying(a) {
-  const r = S.room?.round;
-  if (!r || a !== decks[cur] || S.clip) return;
-  const exp = (now() - audioT0(r)) / 1000;
-  if (exp > 0.3 && exp < 28 && Math.abs(a.currentTime - exp) > 0.35) { try { a.currentTime = exp; } catch { } }
+function onPlaying(a) { if (a === decks[cur]) keepSync(); }
+// S.sync = { at, pos }: at the time "at" of the game, the song must be at "pos" seconds
+function keepSync() {
+  const y = S.sync; const a = decks[cur];
+  if (!y || !S.synced || a.paused || a.seeking || a.readyState < 3 || a.dataset.src === SILENT) return;
+  const exp = y.pos + (now() - y.at) / 1000;
+  if (exp < 0.05 || exp > (a.duration || 30) - 0.4) { if (a.playbackRate !== 1) a.playbackRate = 1; return; }
+  const d = exp - a.currentTime; S.drift = d; const ms = Date.now();
+  try {
+    if (Math.abs(d) > 0.25 && ms - (y.seek || 0) > 1200) { a.playbackRate = 1; a.currentTime = exp + (y.lag || 0); y.seek = ms; y.look = true; return; }
+    if (y.look && ms - y.seek > 400) { y.look = false; if (Math.abs(d) < 1.5) y.lag = Math.max(0, Math.min(0.8, (y.lag || 0) + d)); } // how late this phone is after a jump
+    a.playbackRate = Math.abs(d) < 0.025 ? 1 : 1 + Math.max(-0.06, Math.min(0.06, d * 0.5)); // tiny speed change, the ear doesn't notice
+  } catch { }
 }
+setInterval(keepSync, 200);
 function onAudioError(a) {
   if (!a.dataset.src || a.dataset.src === SILENT) return;
   const r = S.room?.round;
@@ -222,15 +231,16 @@ function onAudioError(a) {
     }, 400);
   } else if (a === decks[cur]) toast('Cet extrait ne veut pas charger 😕');
 }
-function stopAudio() { clearTimeout(playTimer); decks.forEach((a) => { a.todo = null; a.pause(); }); }
-function playClip(src) {
+function stopAudio() { S.sync = null; clearTimeout(playTimer); decks.forEach((a) => { a.todo = null; a.pause(); }); }
+function playClip(src, at) { // at = when this clip starts on the clock of the game; without it, only this phone plays it
   if (!wantsAudio() || !src) return;
+  const sy = at ? { at, pos: 6 } : null; S.sync = sy;
   let idx = decks.findIndex((a) => a.dataset.src === src);
   if (idx < 0) { idx = 1 - cur; setSrc(decks[idx], src); }
   if (idx !== cur) { decks[cur].pause(); cur = idx; }
   const a = decks[cur];
-  if (!whenReady(a, () => { if (a === decks[cur]) playClip(src); })) return;
-  try { a.currentTime = 6; } catch { }
+  if (!whenReady(a, () => { if (a === decks[cur]) playClip(src, at); })) return;
+  try { a.playbackRate = 1; a.currentTime = at ? Math.max(6, Math.min(27, 6 + (now() - at) / 1000)) : 6; } catch { }
   const p = a.play(); if (p) p.catch(() => { });
 }
 function ambient(url) {
@@ -409,7 +419,7 @@ $('doCreate').onclick = async () => {
     let code = null;
     for (let i = 0; i < 6 && !code; i++) {
       const c = Array.from({ length: 4 }, () => LETTERS[Math.random() * LETTERS.length | 0]).join('');
-      const { error } = await sb.from('rooms').insert({ code: c, host_id: pid, settings: { ...settings } });
+      const { error } = await sb.from('rooms').insert({ code: c, host_id: pid, settings: { ...settings, owner: pid } });
       if (!error) code = c; else if (error.code !== '23505') throw error;
     }
     if (!code) throw new Error('code');
@@ -477,7 +487,7 @@ function askLeave() {
   const st = S.room.status;
   const others = S.players.filter((p) => p.id !== pid);
   let sub = st === 'lobby' ? 'Ta playlist sera retirée de la salle.' : st === 'ended' ? '' : 'Tu perds tes points.';
-  if (S.isHost && others.length) sub += (sub ? ' ' : '') + 'Quelqu\'un d\'autre deviendra l\'hôte.';
+  if (S.isHost && others.length) sub += (sub ? ' ' : '') + 'Quelqu\'un d\'autre sera l\'hôte en ton absence, et tu reprends la main si tu reviens.';
   const stop = S.isHost && st === 'playing' ? '<button class="btn ghost" id="shStop">Arrêter la partie pour tout le monde</button>'
     : S.isHost && st === 'preparing' ? '<button class="btn ghost" id="shStop">Annuler et revenir à la salle</button>' : '';
   openSheet(`<h3>Quitter la partie ?</h3>${sub ? `<p>${sub}</p>` : ''}<button class="btn danger" id="shLeave">Quitter</button>${stop}`, (b) => {
@@ -493,9 +503,9 @@ async function leaveRoom() {
   exitRoom(); // the screen changes right away, the clean-up runs behind
   toast('Tu as quitté la partie');
   try {
-    if (wasHost && next) await sb.from('rooms').update({ host_id: next.id }).eq('code', code).eq('host_id', pid);
     if (wasHost && status === 'preparing') await sb.from('rooms').update({ status: 'lobby', round: null, queue: null, queue_len: 0 }).eq('code', code).eq('status', 'preparing');
     await sb.from('players').delete().eq('id', pid).eq('room_code', code);
+    if (wasHost && next) await sb.from('rooms').update({ host_id: next.id }).eq('code', code).eq('host_id', pid);
     if (!others.length) await sb.from('rooms').delete().eq('code', code); // last one out closes the room
   } catch (e) { console.error(e); }
 }
@@ -551,19 +561,13 @@ $('plist').addEventListener('click', (e) => {
   const b = e.target.closest('[data-kick]'); if (!b || !S.isHost) return;
   const id = b.dataset.kick; const nm = esc(nameOf(id) || 'ce joueur');
   openSheet(`<h3>${nm}</h3><p>Retiré de la salle, il pourra revenir avec le code.</p><button class="btn main" id="shHost">👑 Donner le rôle d'hôte</button><button class="btn danger" id="shKick">Retirer de la salle</button>`, (box) => {
-    box.querySelector('#shHost').onclick = async () => { closeSheet(); const { error } = await sb.from('rooms').update({ host_id: id }).eq('code', S.code).eq('host_id', pid); toast(error ? 'Ça n\'a pas marché, réessaie' : `${nameOf(id)} est maintenant l'hôte`); refreshRoom(); };
+    box.querySelector('#shHost').onclick = async () => { closeSheet(); const { error } = await sb.from('rooms').update({ host_id: id, settings: { ...(S.room.settings || {}), owner: id } }).eq('code', S.code).eq('host_id', pid); toast(error ? 'Ça n\'a pas marché, réessaie' : `${nameOf(id)} est maintenant l'hôte`); refreshRoom(); };
     box.querySelector('#shKick').onclick = async () => { closeSheet(); await sb.from('players').delete().eq('id', id).eq('room_code', S.code); refreshPlayers(); };
   });
 });
-// the host's phone has been off for a while: the others may take the role, but only if somebody asks for it
-const hostOff = () => !!S.room && !S.isHost && offFor(S.room.host_id) > 45000;
-const hostOffHTML = () => `<p class="small" style="text-align:center;margin:0;font-weight:600">${esc(nameOf(S.room.host_id) || 'L\'hôte')} est déconnecté. Dès qu'il rouvre le jeu, il reprend la main.</p><button class="btn ghost" data-claim>Devenir l'hôte à sa place</button>`;
-document.addEventListener('click', async (e) => {
-  const b = e.target.closest('[data-claim]'); if (!b || !S.room) return;
-  busy(b, true, '<span class="spinner"></span>');
-  const { error } = await sb.from('rooms').update({ host_id: pid }).eq('code', S.code).eq('host_id', S.room.host_id);
-  if (error) { busy(b, false, 'Devenir l\'hôte à sa place'); toast('Ça n\'a pas marché, réessaie'); } else refreshRoom();
-});
+// the host's phone is off: the role stays with the host, the others only see why they are waiting
+const hostOff = () => !!S.room && !S.isHost && offFor(S.room.host_id) > 20000;
+const hostOffHTML = () => `<div class="wait">${esc(nameOf(S.room.host_id) || 'L\'hôte')} est déconnecté. Il reste l'hôte : on l'attend, il n'a qu'à rouvrir le jeu.</div>`;
 
 // phone "back" gesture: never drop out of a game by accident
 function guard() { if (!history.state?.g) history.pushState({ g: 1 }, ''); }
@@ -976,6 +980,7 @@ function onRoom() {
   S.setKey = sk;
   if (S.hostKnown && !was && S.isHost) { toast('Tu es maintenant l\'hôte 👑'); $('lFoot')._h = null; S.endKey = ''; }
   if (S.hostKnown && was && !S.isHost) { $('lFoot')._h = null; S.endKey = ''; }
+  if (S.hostKnown && was !== S.isHost && S.room.settings?.audio === 'host' && S.room.round?.phase === 'play' && S.room.status === 'playing') loadTrack(S.room.round); // the sound follows the host
   S.hostKnown = true;
   render();
 }
@@ -984,7 +989,7 @@ function resetGame(g) { Object.assign(S, { gid: g, lastKey: '', myVotes: {}, vot
 function render() {
   const r = S.room; if (!r || !S.code || !S.players.length) return; // both are needed, or names show up as "?"
   keepAwake(true);
-  if (r.status === 'lobby') { stopAudio(); if (S.screen !== 'lobby') $('conf').innerHTML = ''; setMode(r.settings?.mode || 'home'); ambient(null); Object.assign(S, { miss: {}, lastKey: '', myVotes: {}, endKey: '', final: null, revealDrawn: null, revealingFor: null, advancingFor: null }); renderLobby(); show('lobby'); return; }
+  if (r.status === 'lobby') { stopAudio(); if (S.screen !== 'lobby') { $('conf').innerHTML = ''; setTimeout(autoList, 0); } setMode(r.settings?.mode || 'home'); ambient(null); Object.assign(S, { miss: {}, lastKey: '', myVotes: {}, endKey: '', final: null, revealDrawn: null, revealingFor: null, advancingFor: null }); renderLobby(); show('lobby'); return; }
   if (S.picking) { closeSheet(); toast('La partie démarre, ta liste est gardée'); }
   if (r.status === 'preparing') { setMode('home'); renderLoad(); show('load'); return; }
   if (r.round && r.round.g !== S.gid && r.round.i != null) resetGame(r.round.g);
@@ -1252,8 +1257,8 @@ function renderReveal() {
     if (!rd.void) res.forEach((x) => { if (x.role !== 'owner') S.miss[x.id] = x.guesses?.length ? 0 : (S.miss[x.id] || 0) + 1; });
     // L'intrus: the odd song plays during the results. Pochette floutée: if everyone answered before the music came in, it plays now
     if (wantsAudio() && !rd.void) {
-      if (type === 'intrus' && rd.cards?.[rd.answer]?.preview) { clearTimeout(playTimer); playClip(rd.cards[rd.answer].preview); S.clip = true; }
-      else if (type === 'cover' && rd.track?.preview && (decks[cur].paused || decks[cur].dataset.src !== rd.track.preview)) { clearTimeout(playTimer); playClip(rd.track.preview); S.clip = true; }
+      if (type === 'intrus' && rd.cards?.[rd.answer]?.preview) { clearTimeout(playTimer); playClip(rd.cards[rd.answer].preview, rd.shown); S.clip = true; }
+      else if (type === 'cover' && rd.track?.preview && (decks[cur].paused || decks[cur].dataset.src !== rd.track.preview)) { clearTimeout(playTimer); playClip(rd.track.preview, rd.shown); S.clip = true; }
     }
     $('rScore').textContent = `${myRes?.total ?? me?.score ?? 0} pts`;
     const pl = type === 'playlist'; const it = type === 'intrus';
@@ -1463,7 +1468,7 @@ function tick() {
             const i = +el.dataset.i; const c = rd.cards?.[i];
             if (i < shown && c && el.classList.contains('hid')) {
               el.classList.remove('hid'); el.classList.add('in');
-              if (i > 0 && i === shown - 1) { playClip(c.preview); S.clip = true; }
+              if (i > 0 && i === shown - 1) { playClip(c.preview, rd.t0 + i * rd.dur * step); S.clip = true; }
               const nx = rd.cards?.[i + 1]; if (nx) preload(nx.preview);
               el.innerHTML = `${c.art ? `<img src="${esc(c.art)}" alt="">` : '<span class="ph"></span>'}<div><div class="t">${esc(shortTitle(c.title))}</div><div class="a">${esc(c.artist)}</div></div>`;
               sfx('card');
@@ -1884,6 +1889,8 @@ setInterval(() => {
       if (first === pid) { S.hostGone = t + 20000; sb.from('rooms').update({ host_id: pid }).eq('code', S.code).eq('host_id', h).then(() => refreshRoom()); }
     }
   } else S.hostGone = 0;
+  // the creator is back in the room: the role comes back too
+  if (r.settings?.owner === pid && h !== pid && byId(pid) && r.status !== 'preparing' && t > (S.takeAt || 0)) { S.takeAt = t + 4000; sb.from('rooms').update({ host_id: pid }).eq('code', S.code).eq('host_id', h).then(() => refreshRoom()); }
   if (!S.synced) return; // this phone doesn't know the time of the game yet: the others run it
   const k = rankHere(); const grace = k === 0 ? 0 : 1500 + k * 700;
   if (r.status === 'preparing') {
@@ -1911,6 +1918,8 @@ setInterval(() => {
   }
 }, 250);
 
+setInterval(() => { if (S.code && document.visibilityState === 'visible') syncClock(); }, 90000);
+
 // ================= debug (?debug in the address) =================
 if (new URLSearchParams(location.search).has('debug')) {
   const d = document.createElement('pre');
@@ -1918,7 +1927,7 @@ if (new URLSearchParams(location.search).has('debug')) {
   document.body.appendChild(d);
   setInterval(() => {
     const r = S.room || {}; const rd = r.round || {};
-    d.textContent = JSON.stringify({ code: S.code, status: r.status, host: (r.host_id === pid ? 'me' : nameOf(r.host_id)), players: S.players.map((p) => p.name), online: S.online ? [...S.online].map(nameOf) : null, round: rd.i, phase: rd.phase, type: rd.type, left: rd.t0 ? Math.round(((rd.phase === 'play' ? rd.t0 + rd.dur : rd.next) - now()) / 1000) : null, qv: r.qv, myQv: S.qv, queue: S.queue?.length, revealingFor: S.revealingFor, advancingFor: S.advancingFor, votes: S.votes.length, chan: S.channel?.state, snd: decks.map((x, i) => `${i === cur ? '>' : ' '}${(x.dataset.src || '').slice(0, 14)} ${x.dataset.wait ? 'wait' : x.error ? 'ERR' : x.paused ? 'pause' : 'play'} ${x.currentTime.toFixed(1)}/${(x.duration || 0).toFixed(0)}`) }, null, 1);
+    d.textContent = JSON.stringify({ code: S.code, status: r.status, host: (r.host_id === pid ? 'me' : nameOf(r.host_id)), players: S.players.map((p) => p.name), online: S.online ? [...S.online].map(nameOf) : null, round: rd.i, phase: rd.phase, type: rd.type, left: rd.t0 ? Math.round(((rd.phase === 'play' ? rd.t0 + rd.dur : rd.next) - now()) / 1000) : null, qv: r.qv, myQv: S.qv, queue: S.queue?.length, revealingFor: S.revealingFor, advancingFor: S.advancingFor, votes: S.votes.length, drift: S.drift == null ? null : Math.round(S.drift * 1000), src: decks[cur].paused ? null : decks[cur].dataset.src, sync: !!S.sync, chan: S.channel?.state, snd: decks.map((x, i) => `${i === cur ? '>' : ' '}${(x.dataset.src || '').slice(0, 14)} ${x.dataset.wait ? 'wait' : x.error ? 'ERR' : x.paused ? 'pause' : 'play'} ${x.currentTime.toFixed(1)}/${(x.duration || 0).toFixed(0)}`) }, null, 1);
   }, 1000);
 }
 
