@@ -20,7 +20,7 @@ const HALVES = 2; // 50/50 per game
 const MAX_PLAYERS = 20;
 const MAX_ROUNDS = 120;
 const REVEAL_MS = 7000;
-const VER = 39; // same number as version.json
+const VER = 40; // same number as version.json
 const LEAD_MS = 5200;
 const FIRST_MS = 11200; // the first time a mode shows up: 8 s to read the rule, nobody has to confirm anything
 const COVER_SOUND = 0.3; // Pochette floutée: the music comes in after 30% of the time
@@ -982,7 +982,7 @@ function onRoom() {
 // a new game started in the same room: forget everything about the last one
 function resetGame(g) { Object.assign(S, { gid: g, lastKey: '', myVotes: {}, votes: [], endKey: '', final: null, revealDrawn: null, revealingFor: null, advancingFor: null, miss: {}, awardSets: null, halfUsed: 0 }); }
 function render() {
-  const r = S.room; if (!r || !S.code) return;
+  const r = S.room; if (!r || !S.code || !S.players.length) return; // both are needed, or names show up as "?"
   keepAwake(true);
   if (r.status === 'lobby') { stopAudio(); if (S.screen !== 'lobby') $('conf').innerHTML = ''; setMode(r.settings?.mode || 'home'); ambient(null); Object.assign(S, { miss: {}, lastKey: '', myVotes: {}, endKey: '', final: null, revealDrawn: null, revealingFor: null, advancingFor: null }); renderLobby(); show('lobby'); return; }
   if (S.picking) { closeSheet(); toast('La partie démarre, ta liste est gardée'); }
@@ -1902,9 +1902,10 @@ setInterval(() => {
   if (rd.phase === 'play') {
     const done = new Set(S.votes.map((v) => v.player_id));
     const vs = voterIds(rd).filter((id) => !asleep(id) || done.has(id));
-    const all = vs.length > 0 && vs.every((id) => done.has(id));
+    const pend = !!S.myVotes[rd.i]?.sending; // my own answer is still on its way: never close the round before it arrives
+    const all = !pend && vs.length > 0 && vs.every((id) => done.has(id));
     const gone = (rd.type === 'who' && !(rd.owners || []).some((id) => byId(id))) || ((rd.type === 'playlist' || rd.type === 'intrus') && !byId(rd.target));
-    if (t > rd.t0 + rd.dur + 700 + grace || (all && t > rd.t0 + 300 + grace) || (gone && t > rd.t0 - LEAD_MS + 1500 + grace)) reveal(rd.i);
+    if (t > rd.t0 + rd.dur + 700 + grace + (pend ? 2500 : 0) || (all && t > rd.t0 + 300 + grace) || (gone && t > rd.t0 - LEAD_MS + 1500 + grace)) reveal(rd.i);
   } else if (rd.phase === 'reveal') {
     if (t > rd.next + grace) advance(rd.i);
   }
