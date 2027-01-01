@@ -20,7 +20,7 @@ const HALVES = 2; // 50/50 per game
 const MAX_PLAYERS = 20;
 const MAX_ROUNDS = 120;
 const REVEAL_MS = 7000;
-const VER = 38; // same number as version.json
+const VER = 39; // same number as version.json
 const LEAD_MS = 5200;
 const FIRST_MS = 11200; // the first time a mode shows up: 8 s to read the rule, nobody has to confirm anything
 const COVER_SOUND = 0.3; // Pochette floutée: the music comes in after 30% of the time
@@ -43,7 +43,7 @@ const initial = (n) => esc((n || '?').trim().charAt(0).toUpperCase());
 const AV = {}; // player id -> { v, url } : profile photos, loaded once
 const av = (p, cls = '') => { const u = p?.id === pid ? (myAvatar || AV[p?.id]?.url) : AV[p?.id]?.url; return `<span class="av ${cls}" style="background:${color(p)}">${u && /^data:image\/jpeg;base64,/.test(u) ? `<img src="${u}" alt="">` : initial(p?.name)}</span>`; };
 // a phone that locks or changes network drops out for a few seconds: that is not "gone"
-const offFor = (id) => (id === pid || !S.online || !S.online.size || S.online.has(id) ? 0 : Date.now() - (S.left?.[id] ?? S.subAt ?? Date.now()));
+const offFor = (id) => (id === pid || !S.online || !S.online.size || S.online.has(id) ? 0 : Date.now() - (S.left?.[id] ?? S.firstSeen?.[id] ?? S.subAt ?? Date.now()));
 const online = (id) => offFor(id) < 10000; // counts for the votes
 const around = (id) => offFor(id) < 180000; // counts for the start of a game
 const byId = (id) => S.players.find((p) => p.id === id);
@@ -282,7 +282,7 @@ async function refreshPlayers() {
   const { data, error } = await sb.from('players').select('id,name,color,playlist,score,last_gain,joined_at,avatar_v,streak,jokers,stats').eq('room_code', code).order('joined_at');
   if (error || S.code !== code || my < (S.pGot || 0)) return;
   S.pGot = my; S.players = data;
-  data.forEach((p) => (NM[p.id] = p.name));
+  data.forEach((p) => { NM[p.id] = p.name; S.firstSeen[p.id] ??= Date.now(); });
   loadAvatars();
   if (!data.some((p) => p.id === pid)) { toast('Tu n\'es plus dans la partie'); return exitRoom(); }
   render();
@@ -329,7 +329,7 @@ function subscribe() {
 }
 async function enterRoom(code) {
   S.code = code; store.set('room', code);
-  Object.assign(S, { room: null, players: [], gid: null, seenModes: [], pGot: 0, pAsk: 0, vGot: 0, vAsk: 0, subFor: null, lastKey: '', mineKey: null, revealing: false, advancing: false, revealDrawn: null, endKey: '', revealingFor: null, advancingFor: null, votes: [], myVotes: {}, online: null, hostGone: 0, hostKnown: false, clip: false, final: null, queue: null, qv: 0, setKey: null, miss: {} });
+  Object.assign(S, { room: null, players: [], gid: null, firstSeen: {}, seenModes: [], pGot: 0, pAsk: 0, vGot: 0, vAsk: 0, subFor: null, lastKey: '', mineKey: null, revealing: false, advancing: false, revealDrawn: null, endKey: '', revealingFor: null, advancingFor: null, votes: [], myVotes: {}, online: null, hostGone: 0, hostKnown: false, clip: false, final: null, queue: null, qv: 0, setKey: null, miss: {} });
   $('lFoot')._h = null; $('lMode')._h = null; $('meCard')._h = null;
   guard();
   await syncClock();
