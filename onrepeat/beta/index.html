@@ -8,6 +8,11 @@
 <meta name="theme-color" content="#09090b">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="../manifest.webmanifest">
+<link rel="icon" type="image/png" href="../icon-192.png">
+<link rel="apple-touch-icon" href="../icon-180.png">
+<meta name="apple-mobile-web-app-title" content="On Repeat">
+<meta name="mobile-web-app-capable" content="yes">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:opsz,wght@14..32,400..900&display=swap" rel="stylesheet">
@@ -146,7 +151,7 @@ button{cursor:pointer;border:0;background:none;touch-action:manipulation;user-se
     <div class="alinks" id="auLinks"></div>
   </form>
   <div class="aform" id="auSent" hidden>
-    <p class="lede">Si un compte existe avec <b style="color:#fff" id="auSentTo"></b>, le lien vient de partir. Regarde aussi dans les spams.</p>
+    <p class="lede">Le lien vient de partir à <b style="color:#fff" id="auSentTo"></b>. Il vient de tom@ninetwins.com. Regarde aussi dans les spams.</p>
     <button class="btn ghost" id="auBackLogin">Retour à la connexion</button>
   </div>
 </section>
@@ -185,6 +190,10 @@ button{cursor:pointer;border:0;background:none;touch-action:manipulation;user-se
 .seg button{position:relative;z-index:1;min-height:40px;border-radius:11px;font-weight:600;font-size:15px;color:var(--soft);transition:color .25s}
 .seg button.on{color:#000}
 .seg .pill{position:absolute;top:3px;bottom:3px;left:0;border-radius:11px;background:#fff;transition:transform .45s var(--spring),width .3s var(--out);box-shadow:0 3px 10px rgba(0,0,0,.3)}
+.genres{display:flex;flex-wrap:wrap;gap:8px}
+.gchip{min-height:42px;padding:0 15px;border-radius:999px;background:var(--glass);border:1.5px solid transparent;font-weight:600;font-size:15px;transition:transform .2s var(--spring),background .2s,border-color .2s}
+.gchip:active{transform:scale(.95)}.gchip.on{background:#fff;color:#000}
+.modebar .chip.gen{background:#fff}
 .opt{display:flex;flex-direction:column;gap:8px}
 .opt p{margin:0;font-size:13px;color:var(--faint)}
 </style>
@@ -202,6 +211,7 @@ button{cursor:pointer;border:0;background:none;touch-action:manipulation;user-se
       <button class="mode" data-v="cover" style="--m:#4fd8e8"><span class="ic">🖼️</span><b>Pochette floutée</b><i>La pochette se dévoile petit à petit. Trouve le son.</i></button>
     </div>
   </div>
+  <div class="opt"><span class="lab">Style de musique</span><div class="genres" id="genres"></div><p id="gHint"></p></div>
   <div class="opt"><span class="lab">Manches par joueur</span><div class="seg" data-set="per"><button data-v="5">5</button><button data-v="10" class="on">10</button><button data-v="15">15</button><button data-v="20">20</button></div><p id="perHint"></p></div>
   <div class="opt"><span class="lab">Temps pour répondre</span><div class="seg" data-set="time"><button data-v="10">10 s</button><button data-v="15">15 s</button><button data-v="20" class="on">20 s</button><button data-v="30">30 s</button></div></div>
   <div class="opt"><span class="lab">Où joue le son</span><div class="seg" data-set="audio"><button data-v="all" class="on">Tous les tels</button><button data-v="host">Mon tel seulement</button></div><p>Dans la même pièce, « Mon tel seulement » évite l'écho.</p></div>
@@ -294,10 +304,18 @@ button{cursor:pointer;border:0;background:none;touch-action:manipulation;user-se
     <div class="plist" id="plist"></div>
   </div>
   <div class="bonusbox">
+    <h3>Comment on joue</h3>
+    <div id="lRules" style="display:flex;flex-direction:column;gap:9px"></div>
+  </div>
+  <div class="bonusbox">
     <h3>Les bonus</h3>
-    <div class="bl"><b>⚡</b><span><b>Vitesse</b> : plus tu réponds vite, plus tu gagnes de points.</span></div>
+    <div class="bl"><b>⚡</b><span><b>Vitesse</b> : plus tu réponds vite, plus tu gagnes de points. En plus, les 3 premiers à trouver prennent +30, +20 et +10.</span></div>
+    <div class="bl"><b>🧠</b><span><b>Seul à trouver</b> : +50 si personne d'autre n'a la bonne réponse.</span></div>
     <div class="bl"><b>🔥</b><span><b>Série</b> : 3 bonnes réponses d'affilée, tes points x1,5. À 5, x2.</span></div>
-    <div class="bl"><b>🃏</b><span><b>Joker</b> : tu en as 2. Active-le avant de répondre quand tu es sûr de toi : points x2 si c'est bon, -50 si c'est faux.</span></div>
+    <div class="bl"><b>💰</b><span><b>Manche en or</b> : tous les points x2. Ça tombe au hasard, et toujours sur la dernière manche.</span></div>
+    <div class="bl"><b>🚀</b><span><b>Remontée</b> : le dernier du classement gagne +40 à chaque bonne réponse.</span></div>
+    <div class="bl"><b>🃏</b><span><b>Joker</b> : 2 par partie, à activer avant de répondre. Points x2 si c'est bon, -50 si c'est faux.</span></div>
+    <div class="bl"><b>✂️</b><span><b>50/50</b> : 2 par partie, enlève 2 mauvaises réponses sur 4.</span></div>
     <div class="bl" id="bDuel"><b>⚔️</b><span><b>Duel surprise</b> : deux joueurs s'affrontent, les autres parient sur le gagnant.</span></div>
   </div>
   <div style="margin-top:auto;display:flex;flex-direction:column;gap:10px" id="lFoot"></div>
@@ -405,6 +423,10 @@ button.pcard{font:inherit;color:inherit;cursor:pointer}
 .locked .pcard{pointer-events:none}
 .intro .btn{min-width:220px;margin-top:10px}.gatewho{font-size:14px;font-weight:600;color:var(--soft);min-height:20px}
 .tip{max-width:330px;padding:12px 16px;border-radius:18px;background:var(--glass2);font-size:14.5px;line-height:1.4;color:var(--soft);animation:popin .55s .25s var(--spring) both}.tip b{color:#fff}.tip>b:first-child{display:block;margin-bottom:2px}
+.ritem .gain{flex:none}
+body[data-mode=cover] #pDisc{width:min(50vw,190px)}body[data-mode=cover] .scrub{width:min(50vw,190px)}
+.goldtag{padding:9px 16px;border-radius:999px;background:linear-gradient(90deg,#ffd36b,#ff9f43);color:#000;font-weight:800;font-size:15px;animation:popin .55s .25s var(--spring) both}
+.choice.cut{opacity:.18!important;text-decoration:line-through}
 .extras{display:flex;gap:8px;justify-content:center;flex-wrap:wrap}
 .xbtn{display:inline-flex;align-items:center;gap:6px;min-height:38px;padding:0 14px;border-radius:999px;background:var(--glass2);font-weight:700;font-size:14px;border:1.5px solid transparent;transition:transform .2s var(--spring),background .2s,border-color .2s}
 .xbtn:active{transform:scale(.94)}
@@ -543,6 +565,6 @@ button.pcard{font:inherit;color:inherit;cursor:pointer}
 <div class="conf" id="conf"></div>
 
 <script src="../supabase.js"></script>
-<script src="app.js?v=b2"></script>
+<script src="app.js?v=42"></script>
 </body>
 </html>
