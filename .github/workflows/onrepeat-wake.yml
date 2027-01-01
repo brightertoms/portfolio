@@ -1,0 +1,16 @@
+# On Repeat: a tiny read every 3 days, so the free game server doesn't fall asleep.
+# The key below is the public one, already visible in onrepeat/app.js.
+name: On Repeat wake-up
+on:
+  schedule:
+    - cron: '17 9 */3 * *'
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/onrepeat-wake.yml']
+permissions: {}
+jobs:
+  wake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: curl -fsS --retry 4 --retry-all-errors --retry-delay 20 -o /dev/null -w '%{http_code}\n' "https://knutedfphxyyeveiqmha.supabase.co/rest/v1/rooms?select=code&limit=1" -H "apikey: eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtudXRlZGZwaHh5eWV2ZWlxbWhhIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTc2NzM2MzAsImV4cCI6MjExMzI0OTYzMH0.lOceQNrv6Ot8LYLIkbdyUNB8CJsJ588bC_QIjmRiCBg" -H "Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtudXRlZGZwaHh5eWV2ZWlxbWhhIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTc2NzM2MzAsImV4cCI6MjExMzI0OTYzMH0.lOceQNrv6Ot8LYLIkbdyUNB8CJsJ588bC_QIjmRiCBg"
