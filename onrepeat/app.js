@@ -20,7 +20,7 @@ const HALVES = 2; // 50/50 per game
 const MAX_PLAYERS = 20;
 const MAX_ROUNDS = 120;
 const REVEAL_MS = 7000;
-const VER = 43; // same number as version.json
+const VER = 44; // same number as version.json
 const LEAD_MS = 5200;
 const FIRST_MS = 11200; // the first time a mode shows up: 8 s to read the rule, nobody has to confirm anything
 const COVER_SOUND = 0.3; // Pochette floutée: the music comes in after 30% of the time
@@ -36,7 +36,8 @@ let myAvatar = store.get('avatar');
 let pid = store.get('pid');
 if (!pid) { pid = uuid(); store.set('pid', pid); }
 
-const S = { screen: 'home', code: null, room: null, players: [], votes: [], isHost: false, offset: 0, channel: null, poll: null, lastKey: '', myVotes: {}, revealing: false, advancing: false, mineKey: null, muted: store.get('muted') === '1' };
+const S = { lag: 0.06, screen: 'home', code: null, room: null, players: [], votes: [], isHost: false, offset: 0, channel: null, poll: null, lastKey: '', myVotes: {}, revealing: false, advancing: false, mineKey: null, muted: store.get('muted') === '1' };
+{ const v = parseFloat(store.get('lag')); if (v >= 0 && v <= 0.5) S.lag = v; }
 const now = () => Date.now() + S.offset;
 const color = (p) => COLORS[(p?.color ?? 0) % COLORS.length];
 const initial = (n) => esc((n || '?').trim().charAt(0).toUpperCase());
@@ -199,35 +200,35 @@ function loadTrack(r) {
   if (idx < 0) { idx = 1 - cur; setSrc(decks[idx], src); }
   decks[1 - idx].pause(); S.sync = null;
   cur = idx;
-  playTimer = setTimeout(() => startAt(r), Math.max(0, audioT0(r) - now()));
+  playTimer = setTimeout(() => startAt(r), Math.max(0, audioT0(r) - now() - S.lag * 1000));
   if (r.cards) warm(r.cards.map((c) => c.preview));
   getQueue().then((q) => { const nxt = q?.[r.i + 1]; if (nxt) setTimeout(() => preload(nxt.preview), 1500); });
 }
 function startAt(r) {
   if (!wantsAudio() || S.room?.round?.i !== r.i) return;
   const a = decks[cur];
+  if (!S.clip && S.sync && !a.paused && a.currentTime > 0.1) return; // already playing: leave it alone
   if (!whenReady(a, () => { if (a === decks[cur] && S.room?.round?.phase === 'play') startAt(r); })) return;
-  const el = (now() - audioT0(r)) / 1000; if (!S.clip) S.sync = { at: audioT0(r), pos: 0 };
-  if (!S.clip) { try { a.currentTime = el > 0.25 ? Math.min(el, 28) : 0; } catch { } } // a card's clip keeps its own position
+  const el = (now() - audioT0(r)) / 1000; if (!S.clip) S.sync = { at: audioT0(r), pos: 0, clean: Math.abs(el + S.lag) < 0.15 };
+  if (!S.clip) { try { const to = el > 0.25 ? Math.min(el + S.lag, 28) : 0; if (Math.abs(a.currentTime - to) > 0.05) a.currentTime = to; } catch { } } // a card's clip keeps its own position
   const p = a.play();
   if (p) p.then(() => $('unlock').classList.remove('on')).catch((e) => { if (e?.name === 'NotAllowedError') $('unlock').classList.add('on'); });
 }
 function onPlaying(a) { if (a === decks[cur]) keepSync(); }
 // S.sync = { at, pos }: at the time "at" of the game, the song must be at "pos" seconds
-// The speed never changes and the song is left alone once it is right: on a real phone every correction can be heard.
-// At most 2 small jumps, in the first seconds of the song; after that, only if the phone really got stuck.
+// A song that plays is never touched: on a real phone every correction can be heard. Instead, each phone learns how late
+// it starts (S.lag) and presses play that much earlier next time. One single jump, only if it is really off (slow network).
 function keepSync() {
   const y = S.sync; const a = decks[cur];
-  if (!y || !S.synced || a.paused || a.seeking || a.readyState < 3 || a.dataset.src === SILENT) return;
+  if (!y || y.done || !S.synced || a.paused || a.seeking || a.readyState < 3 || a.dataset.src === SILENT) return;
   const exp = y.pos + (now() - y.at) / 1000;
-  if (exp < 0.05 || exp > (a.duration || 30) - 0.6) return;
-  y.d = y.d || []; y.d.push(exp - a.currentTime); if (y.d.length < 4) return;
-  const d = y.d.sort((m, n) => m - n)[1]; y.d = []; S.drift = d; // the middle of several measures, one alone is not precise
-  const n = y.n || 0;
-  if (n && !y.look) { y.look = true; if (Math.abs(d) < 1) y.lag = Math.max(0, Math.min(0.6, d)); } // how late this phone is after a jump
-  if (Math.abs(d) < (n < 2 && !y.ok ? 0.12 : 1.5)) { y.ok = true; return; }
-  y.n = n + 1; y.look = n > 0; y.ok = false;
-  try { a.currentTime = exp + (y.lag || 0); } catch { }
+  if (exp > (a.duration || 30) - 1.5) { y.done = true; return; }
+  if (exp < 0.3) return;
+  y.d = y.d || []; y.d.push(exp - a.currentTime); if (y.d.length < 5) return;
+  const d = y.d.sort((m, n) => m - n)[2]; y.d = []; S.drift = d; // the middle of several measures, one alone is not precise
+  if (!y.jumped && y.clean && Math.abs(d) < 0.8) { S.lag = Math.max(0, Math.min(0.5, S.lag + d * 0.7)); store.set('lag', S.lag.toFixed(3)); }
+  if (y.jumped || Math.abs(d) < 0.35) { y.done = true; return; }
+  y.jumped = true; try { a.currentTime = exp + 0.12; } catch { }
 }
 setInterval(keepSync, 200);
 function onAudioError(a) {
