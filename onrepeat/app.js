@@ -20,7 +20,7 @@ const HALVES = 2; // 50/50 per game
 const MAX_PLAYERS = 20;
 const MAX_ROUNDS = 120;
 const REVEAL_MS = 7000;
-const VER = 41; // same number as version.json
+const VER = 42; // same number as version.json
 const LEAD_MS = 5200;
 const FIRST_MS = 11200; // the first time a mode shows up: 8 s to read the rule, nobody has to confirm anything
 const COVER_SOUND = 0.3; // Pochette floutée: the music comes in after 30% of the time
@@ -158,6 +158,16 @@ function dzGet(ids) {
 }
 const dzId = (src) => (String(src || '').startsWith('dz:') ? src.slice(3) : null);
 async function dzUrl(id) { dzGet([id]); const c = dzUrls.get(id); if (c?.job) await c.job; return dzUrls.get(id)?.url || null; }
+// Deezer lists some songs whose preview is empty: they are found before the game, or the round would be silent
+async function liveOnly(list) {
+  const id = (t) => dzId(t.preview); const ids = [...new Set(list.map(id).filter(Boolean))];
+  for (let turn = 0; turn < 2; turn++) {
+    const ask = ids.filter((x) => !dzUrls.get(x)?.url); if (!ask.length) break;
+    if (turn) await new Promise((ok) => setTimeout(ok, 1200)); // the second time is for a busy server
+    for (let i = 0; i < ask.length; i += 30) { const part = ask.slice(i, i + 30); dzGet(part); await Promise.all(part.map((x) => dzUrls.get(x)?.job)); }
+  }
+  return list.filter((t) => t.preview && (!id(t) || dzUrls.get(id(t))?.url));
+}
 const warm = (list) => { const ids = (list || []).map(dzId).filter(Boolean); if (ids.length && wantsAudio()) dzGet(ids); };
 // a deck whose address is still on its way remembers what to do once it is there
 const whenReady = (a, job) => { if (!a.dataset.wait) return true; a.todo = job; return false; };
@@ -220,7 +230,7 @@ setInterval(keepSync, 200);
 function onAudioError(a) {
   if (!a.dataset.src || a.dataset.src === SILENT) return;
   const r = S.room?.round;
-  if (+a.dataset.retry < 2) {
+  if (+a.dataset.retry < 6) {
     a.dataset.retry = +a.dataset.retry + 1;
     const src = a.dataset.src; const todo = a.todo;
     setTimeout(() => {
@@ -228,7 +238,7 @@ function onAudioError(a) {
       if (dzId(src)) dzUrls.delete(dzId(src)); // the address may be too old: ask for a new one
       openSrc(a); a.todo = todo;
       if (r && a === decks[cur] && r.phase === 'play' && !S.clip && now() >= audioT0(r)) startAt(r);
-    }, 400);
+    }, 350 * a.dataset.retry);
   } else if (a === decks[cur]) toast('Cet extrait ne veut pas charger 😕');
 }
 function stopAudio() { S.sync = null; clearTimeout(playTimer); decks.forEach((a) => { a.todo = null; a.pause(); }); }
@@ -1611,7 +1621,7 @@ async function startGame() {
         if (!batch.length) break;
         let res = null;
         for (let a = 0; a < 2 && !res; a++) { const { data } = await sb.functions.invoke('playlist', { body: { resolve: batch, years } }); res = data?.tracks || null; }
-        for (const t of res || []) {
+        for (const t of await liveOnly(res || [])) {
           const k = songKey(t);
           if (!t.preview || out.length >= need || taken.has(k)) continue;
           taken.add(k);
@@ -1660,7 +1670,10 @@ async function startGame() {
     const extra = [];
     if (missing > 0) { // not enough songs of this style in the playlists: the hits fill the rest
       const free = hits.filter((t) => { const k = songKey(t); return !taken.has(k) && !owners.has(k); });
-      const list = [...shuffle(free.filter((t) => !used.has(songKey(t)))), ...shuffle(free.filter((t) => used.has(songKey(t))))].slice(0, missing + 6);
+      const wide = [...shuffle(free.filter((t) => !used.has(songKey(t)))), ...shuffle(free.filter((t) => used.has(songKey(t))))];
+      const list = [];
+      for (let i = 0; i < wide.length && list.length < missing + 4; i += 30) { list.push(...await liveOnly(wide.slice(i, i + 30))); $('loadSub').textContent = `${Math.min(list.length, missing)} / ${missing} hits vérifiés`; }
+      list.length = Math.min(list.length, missing + 4);
       const types = roundTypes(mode, list.length, 2);
       const ask = list.filter((_, i) => types[i] === 'year'); const years = new Map();
       for (let i = 0; i < ask.length; i += 60) { const { data } = await sb.functions.invoke('playlist', { body: { resolve: ask.slice(i, i + 60), years: true } }); (data?.tracks || []).forEach((t) => { if (t.year) years.set(songKey(t), t.year); }); }
